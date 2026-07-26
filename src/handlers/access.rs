@@ -35,9 +35,9 @@ async fn require_owner_or_admin(
 
 /// Справочник людей асинхронный (ходит в источник продукта), поэтому и сборка
 /// записи — тоже.
-async fn to_entry(g: ObjectAccessGrant) -> AccessEntry {
+async fn to_entry(cx: &CatalogCtx, g: ObjectAccessGrant) -> AccessEntry {
     AccessEntry {
-        name: airegistry_kernel::directory::name_of(&g.username).await,
+        name: airegistry_kernel::directory::name_of(&cx.platform, &g.username).await,
         username: g.username,
         granted_by: g.granted_by,
         granted_at: g.granted_at,
@@ -60,7 +60,7 @@ pub async fn list_access(
     Ok(Json({
         let mut out = Vec::with_capacity(grants.len());
         for g in grants {
-            out.push(to_entry(g).await);
+            out.push(to_entry(&cx, g).await);
         }
         out
     }))
@@ -82,7 +82,7 @@ pub async fn grant_access(
     require_owner_or_admin(&cx, id, &user).await?;
     let username = req.username.trim().to_string();
     // Цель должна существовать: встроенные аккаунты ИЛИ локальные пользователи из БД.
-    let known = airegistry_kernel::directory::contains(&username).await;
+    let known = airegistry_kernel::directory::contains(&cx.platform, &username).await;
     if !known {
         return Err(AppError::BadRequest(
             "Пользователь не найден в справочнике".into(),
@@ -99,7 +99,7 @@ pub async fn grant_access(
         .into_iter()
         .find(|g| g.username == username)
         .ok_or_else(|| AppError::Internal("грант не сохранился".into()))?;
-    let entry = to_entry(entry).await;
+    let entry = to_entry(&cx, entry).await;
     Ok((StatusCode::CREATED, Json(entry)))
 }
 

@@ -351,7 +351,7 @@ pub async fn version_action(
     // событие в шину live-обновлений. Порядок: запись истории не должна терять
     // событие, поэтому персист — до broadcast. Материализация — за швом ядра
     // (`events::notify`): реализацию регистрирует продукт (адресаты/почта).
-    airegistry_kernel::events::notify(&ev, &user.sub).await;
-    airegistry_kernel::events::publish(ev);
+    airegistry_kernel::events::notify(&cx.platform, &ev, &user.sub).await;
+    airegistry_kernel::events::publish(&cx.platform, ev);
     Ok(Json(version))
 }

@@ -44,6 +44,9 @@ use crate::store::{ACCESS_REPO, AccessRepo, OBJECT_REPO, ObjectRepo};
 pub struct CatalogCtx {
     pub objects: Arc<dyn ObjectRepo>,
     pub grants: Arc<dyn AccessRepo>,
+    /// Состояние приложения: каталог обращается к швам платформы (справочник
+    /// людей) — они службы реестра, а не глобальные провайдеры.
+    pub platform: AppState,
     /// Схема полей продукта: состав полей карточки, владельческие поля,
     /// переводимость. Берётся из реестра служб, а не из глобала — иначе два
     /// продукта в одном процессе делят одну схему, а код до её установки молча
@@ -57,6 +60,7 @@ impl FromRef<AppState> for CatalogCtx {
             objects: p.require::<dyn ObjectRepo>(),
             grants: p.require::<dyn AccessRepo>(),
             schema: p.require::<ObjectSchema>(),
+            platform: p.clone(),
         }
     }
 }
@@ -80,59 +84,27 @@ impl Plugin for CatalogPlugin {
         }
     }
 
-    fn wire(&self, platform: &AppState) {
-        // Значения «из жизни» для справочников и перенос авторства знает тот, кто
-        // владеет объектами, — каталог. Раньше это закрывал хост.
-        let objects = platform.require::<dyn store::ObjectRepo>();
-        airegistry_kernel::suggestions::set_provider(Box::new(move |kind: &str| {
-            let (objects, kind) = (objects.clone(), kind.to_string());
-            Box::pin(async move {
-                let objs = objects.list().await.unwrap_or_default();
-                let mut v: Vec<String> = match kind.as_str() {
-                    "department" => objs.iter().map(|o| o.department.clone()).collect(),
-                    "owner" => objs.iter().map(|o| o.owner.clone()).collect(),
-                    "campus" => objs.iter().filter_map(|o| o.campus.clone()).collect(),
-                    "object" => objs.iter().map(|o| o.code.clone()).collect(),
-                    other => objs
-                        .iter()
-                        .flat_map(|o| o.versions.iter())
-                        .filter_map(|ver| {
-                            let field = match other {
-                                "deployment_zone" => "deploymentZone",
-                                "model_class" => "modelClass",
-                                _ => return None,
-                            };
-                            ver.get_field(field).as_str().map(str::to_string)
-                        })
-                        .collect(),
-                };
-                v.retain(|s| !s.trim().is_empty());
-                v.sort();
-                v.dedup();
-                v
-            })
-        }));
-
-        let access = platform.require::<dyn store::AccessRepo>();
-        airegistry_kernel::authorship::set_reassigner(Box::new(move |from, to| {
-            let access = access.clone();
-            Box::pin(async move {
-                access
-                    .reassign_identity(&from, &to)
-                    .await
-                    .map(|n| n as usize)
-                    .unwrap_or(0)
-            })
-        }));
-    }
-
     /// Свои таблицы каталога — свои реализации портов (и демо-наполнение).
     async fn provide_ports(
         &self,
         storage: &airegistry_kernel::storage::Storage,
         platform: &mut airegistry_kernel::platform::Platform,
     ) -> anyhow::Result<()> {
-        pg::provide(storage, platform).await
+        pg::provide(storage, platform).await?;
+        // Значения «из жизни» для справочников и перенос авторства знает тот,
+        // кто владеет объектами, — каталог. Кладём источники в реестр рядом со
+        // своими портами (раньше это были глобальные провайдеры процесса).
+        let objects = platform.require::<dyn store::ObjectRepo>();
+        platform.provide::<dyn airegistry_kernel::suggestions::Suggestions>(
+            airegistry_kernel::suggestions::SUGGESTIONS,
+            Arc::new(CatalogSuggestions { objects }),
+        );
+        let grants = platform.require::<dyn store::AccessRepo>();
+        platform.provide::<dyn airegistry_kernel::authorship::Authorship>(
+            airegistry_kernel::authorship::AUTHORSHIP,
+            Arc::new(CatalogAuthorship { grants }),
+        );
+        Ok(())
     }
 
     fn openapi(&self) -> Option<utoipa::openapi::OpenApi> {
@@ -203,5 +175,51 @@ impl Plugin for CatalogPlugin {
                 "/admin/identity/reassign",
                 post(identity::reassign_identity),
             )
+    }
+}
+
+/// Подсказки значений: что уже встречается в карточках.
+struct CatalogSuggestions {
+    objects: Arc<dyn store::ObjectRepo>,
+}
+
+#[async_trait::async_trait]
+impl airegistry_kernel::suggestions::Suggestions for CatalogSuggestions {
+    async fn values(&self, kind: &str) -> Vec<String> {
+        let objs = self.objects.list().await.unwrap_or_default();
+        let mut v: Vec<String> = match kind {
+            "department" => objs.iter().map(|o| o.department.clone()).collect(),
+            "owner" => objs.iter().map(|o| o.owner.clone()).collect(),
+            "campus" => objs.iter().filter_map(|o| o.campus.clone()).collect(),
+            "object" => objs.iter().map(|o| o.code.clone()).collect(),
+            other => objs
+                .iter()
+                .flat_map(|o| o.versions.iter())
+                .filter_map(|ver| {
+                    let field = match other {
+                        "deployment_zone" => "deploymentZone",
+                        "model_class" => "modelClass",
+                        _ => return None,
+                    };
+                    ver.get_field(field).as_str().map(str::to_string)
+                })
+                .collect(),
+        };
+        v.retain(|s| !s.trim().is_empty());
+        v.sort();
+        v.dedup();
+        v
+    }
+}
+
+/// Перенос авторства: объекты переезжают за человеком при смене личности.
+struct CatalogAuthorship {
+    grants: Arc<dyn store::AccessRepo>,
+}
+
+#[async_trait::async_trait]
+impl airegistry_kernel::authorship::Authorship for CatalogAuthorship {
+    async fn reassign(&self, from: String, to: String) -> u64 {
+        self.grants.reassign_identity(&from, &to).await.unwrap_or(0)
     }
 }

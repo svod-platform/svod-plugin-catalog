@@ -166,14 +166,17 @@ pub async fn create_object(
     };
     push_audit(&mut obj, "Создание объекта".into(), &user, None);
     cx.objects.insert(obj.clone()).await?;
-    airegistry_kernel::events::publish(airegistry_kernel::events::Event::broadcast(
-        "object.created",
-        obj.id,
-        obj.code.clone(),
-        format!("Создан объект {}", obj.code),
-        user.name.clone(),
-        super::now_str(),
-    ));
+    airegistry_kernel::events::publish(
+        &cx.platform,
+        airegistry_kernel::events::Event::broadcast(
+            "object.created",
+            obj.id,
+            obj.code.clone(),
+            format!("Создан объект {}", obj.code),
+            user.name.clone(),
+            super::now_str(),
+        ),
+    );
     Ok((StatusCode::CREATED, Json(obj)))
 }
 

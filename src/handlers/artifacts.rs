@@ -92,7 +92,7 @@ pub async fn check_links(
     CurrentUser(user): CurrentUser,
     Path((id, vid)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    if !airegistry_kernel::linkcheck::enabled() {
+    if !airegistry_kernel::linkcheck::enabled(&cx.platform) {
         return Err(AppError::Forbidden); // фича выключена (DISABLE_LINK_CHECK)
     }
     let obj = cx.objects.get(id).await?.ok_or(AppError::NotFound)?;
@@ -102,7 +102,13 @@ pub async fn check_links(
 
     let mut out = Vec::with_capacity(v.artifacts.len());
     for a in &v.artifacts {
-        let chk = airegistry_kernel::linkcheck::check_url(&a.url).await;
+        let Some(checker) = cx
+            .platform
+            .get::<airegistry_kernel::linkcheck::LinkChecker>()
+        else {
+            return Err(AppError::NotFound);
+        };
+        let chk = checker.check_url(&a.url).await;
         out.push(serde_json::json!({
             "artifactId": a.id,
             "status": chk.status,
