@@ -1,0 +1,357 @@
+//! Обработчики версий карточек и переходов жизненного цикла.
+use crate::CatalogCtx;
+use axum::{
+    Json,
+    extract::{Path, Query, State},
+    http::StatusCode,
+};
+use serde::Deserialize;
+use uuid::Uuid;
+
+use super::{mutate, next_label, push_audit, today};
+use crate::access;
+use crate::dto::{ActionRequest, UpdateVersionRequest};
+use crate::lifecycle::{self, VersionAction, is_editable};
+use crate::store::{CardVersion, NoteState, ReviewNote, VersionStatus};
+use airegistry_kernel::domain::schema::FieldKind;
+use airegistry_kernel::error::{ApiResult, AppError};
+use airegistry_kernel::session::CurrentUser;
+
+/// Параметр создания версии: `?major=true` — мажорный бамп (несовместимые
+/// изменения), иначе минорный инкремент.
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[serde(rename_all = "camelCase")]
+pub struct NewVersionQuery {
+    #[serde(default)]
+    pub major: bool,
+}
+
+#[utoipa::path(
+    post, path = "/api/v1/objects/{id}/versions", tag = "versions",
+    description = "Создать новую версию (правки опубликованного — только через новую версию).",
+    params(("id" = Uuid, Path,), NewVersionQuery),
+    responses((status = 201, body = CardVersion), (status = 401), (status = 403), (status = 404))
+)]
+pub async fn create_version(
+    State(cx): State<CatalogCtx>,
+    CurrentUser(user): CurrentUser,
+    Path(id): Path<Uuid>,
+    Query(q): Query<NewVersionQuery>,
+) -> ApiResult<(StatusCode, Json<CardVersion>)> {
+    if !user.can(crate::caps::CREATE) {
+        return Err(AppError::Forbidden);
+    }
+    let granted = super::delegated_users(&cx, id).await;
+    mutate(&cx, id, |obj| {
+        super::require_modify_access(obj, &user, &granted, &cx.schema)?;
+        let base = obj
+            .published_version()
+            .cloned()
+            .or_else(|| obj.versions.last().cloned())
+            .ok_or(AppError::NotFound)?;
+        let now = today();
+        let mut v = base.clone();
+        v.id = Uuid::new_v4();
+        v.version_label = next_label(&obj.versions, q.major);
+        v.status = VersionStatus::Draft;
+        v.based_on_version_id = Some(base.id);
+        v.created_by = user.sub.clone();
+        v.created_at = now;
+        v.published_at = None;
+        v.archived_at = None;
+        v.notes = vec![];
+        for a in v.artifacts.iter_mut() {
+            a.id = Uuid::new_v4();
+        }
+        let label = v.version_label.clone();
+        obj.versions.push(v.clone());
+        push_audit(
+            obj,
+            format!("Создание версии {}", label),
+            &user,
+            Some(format!("на основе {}", base.version_label)),
+        );
+        Ok((StatusCode::CREATED, Json(v)))
+    })
+    .await
+}
+
+#[utoipa::path(
+    delete, path = "/api/v1/objects/{id}/versions/{version_id}", tag = "versions",
+    description = "Удалить версию-черновик.",
+    params(("id" = Uuid, Path,), ("version_id" = Uuid, Path,)),
+    responses((status = 204), (status = 401), (status = 403), (status = 404), (status = 409))
+)]
+pub async fn delete_version(
+    State(cx): State<CatalogCtx>,
+    CurrentUser(user): CurrentUser,
+    Path((id, vid)): Path<(Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    if !user.can(crate::caps::CREATE) {
+        return Err(AppError::Forbidden);
+    }
+    mutate(&cx, id, |obj| {
+        let v = obj.version(vid).ok_or(AppError::NotFound)?;
+        // Только автор версии или администратор.
+        if !user.can(airegistry_kernel::authz::caps::ADMIN) && v.created_by != user.sub {
+            return Err(AppError::Forbidden);
+        }
+        // Удалять можно только рабочие версии — черновик / на доработку
+        // (опубликованные и архивные хранят историю, на проверке — у модератора).
+        if !matches!(v.status, VersionStatus::Draft | VersionStatus::NeedsRework) {
+            return Err(AppError::Conflict(
+                "Удалять можно только версии в статусе «черновик» или «на доработку»".into(),
+            ));
+        }
+        if obj.versions.len() <= 1 {
+            return Err(AppError::Conflict(
+                "Нельзя удалить единственную версию объекта".into(),
+            ));
+        }
+        let label = v.version_label.clone();
+        obj.versions.retain(|x| x.id != vid);
+        push_audit(obj, format!("Удаление версии {}", label), &user, None);
+        Ok(())
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    get, path = "/api/v1/objects/{id}/versions/{version_id}", tag = "versions",
+    description = "Версия со сведениями и артефактами (фильтр артефактов по видимости).",
+    params(("id" = Uuid, Path,), ("version_id" = Uuid, Path,)),
+    responses((status = 200, body = CardVersion), (status = 401), (status = 403), (status = 404))
+)]
+pub async fn get_version(
+    State(cx): State<CatalogCtx>,
+    CurrentUser(user): CurrentUser,
+    Path((id, vid)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<CardVersion>> {
+    let obj = cx.objects.get(id).await?.ok_or(AppError::NotFound)?;
+    if !access::object_visible(&obj, &user, &cx.schema) {
+        return Err(AppError::Forbidden);
+    }
+    let full = access::full_access(&obj, &user, &cx.schema);
+    let mut v = access::visible_versions(&obj, &user, &cx.schema)
+        .into_iter()
+        .find(|v| v.id == vid)
+        .ok_or(AppError::NotFound)?;
+    v.artifacts = access::visible_artifacts(&v, &user, full);
+    Ok(Json(v))
+}
+
+#[utoipa::path(
+    patch, path = "/api/v1/objects/{id}/versions/{version_id}", tag = "versions",
+    description = "Править версию (только в статусах «черновик»/«на доработку»).",
+    params(("id" = Uuid, Path,), ("version_id" = Uuid, Path,)),
+    request_body = UpdateVersionRequest,
+    responses((status = 200, body = CardVersion), (status = 401), (status = 403), (status = 404), (status = 409))
+)]
+pub async fn update_version(
+    State(cx): State<CatalogCtx>,
+    CurrentUser(user): CurrentUser,
+    Path((id, vid)): Path<(Uuid, Uuid)>,
+    Json(req): Json<UpdateVersionRequest>,
+) -> ApiResult<Json<CardVersion>> {
+    if !user.can(crate::caps::CREATE) {
+        return Err(AppError::Forbidden);
+    }
+    let granted = super::delegated_users(&cx, id).await;
+    mutate(&cx, id, |obj| {
+        super::require_modify_access(obj, &user, &granted, &cx.schema)?;
+        let label;
+        {
+            let v = obj.version_mut(vid).ok_or(AppError::NotFound)?;
+            if !is_editable(v.status) {
+                return Err(AppError::Conflict(
+                    "Версию можно редактировать только в статусах «черновик» или «на доработку»"
+                        .into(),
+                ));
+            }
+            // Продуктовые поля патчатся обобщённо по схеме: DTO их не перечисляет,
+            // неизвестные схеме ключи отвергаются, а тип значения сверяется с kind
+            // (раньше это гарантировали типы полей DTO).
+            {
+                let sc = &cx.schema;
+                for (name, val) in &req.data {
+                    let Some(fd) = sc.field(name) else {
+                        return Err(AppError::BadRequest(format!("Неизвестное поле «{name}»")));
+                    };
+                    let ok = match fd.kind {
+                        FieldKind::Bool => val.is_boolean(),
+                        FieldKind::List => val.is_array(),
+                        FieldKind::Enum => fd
+                            .enum_options
+                            .as_ref()
+                            .is_some_and(|o| val.as_str().is_some_and(|v| o.contains(&v))),
+                        _ => val.is_string(),
+                    };
+                    if !ok {
+                        return Err(AppError::BadRequest(format!(
+                            "Недопустимое значение поля «{}»",
+                            fd.label_ru
+                        )));
+                    }
+                    v.set_field(name, val.clone());
+                }
+            }
+            if let Some(tr) = req.translations {
+                airegistry_kernel::domain::models::merge_translations(&mut v.translations, tr);
+            }
+            if let Some(x) = req.visibility {
+                v.visibility = x;
+            }
+            label = v.version_label.clone();
+        }
+        push_audit(obj, format!("Изменение версии {}", label), &user, None);
+        Ok(Json(obj.version(vid).unwrap().clone()))
+    })
+    .await
+}
+
+#[utoipa::path(
+    post, path = "/api/v1/objects/{id}/versions/{version_id}/actions", tag = "versions",
+    description = "Переход жизненного цикла версии (submit/approve/publish/…); права и валидация — на сервере.",
+    params(("id" = Uuid, Path,), ("version_id" = Uuid, Path,)),
+    request_body = ActionRequest,
+    responses(
+        (status = 200, body = CardVersion),
+        (status = 401), (status = 403), (status = 404), (status = 409),
+        (status = 422, description = "Не заполнены обязательные поля", body = airegistry_kernel::error::ErrorBody)
+    )
+)]
+pub async fn version_action(
+    State(cx): State<CatalogCtx>,
+    CurrentUser(user): CurrentUser,
+    Path((id, vid)): Path<(Uuid, Uuid)>,
+    Json(req): Json<ActionRequest>,
+) -> ApiResult<Json<CardVersion>> {
+    let action = req.action;
+    let s = lifecycle::spec(action);
+    let granted = super::delegated_users(&cx, id).await;
+    let (version, ev) = mutate(&cx, id, |obj| {
+        super::require_modify_access(obj, &user, &granted, &cx.schema)?;
+        let otype = obj.object_type.clone();
+        let bilingual = obj.bilingual;
+        // Статус до перехода — для записи «было → стало» в аудит.
+        let from_status = obj.version(vid).ok_or(AppError::NotFound)?.status;
+        // 1. Проверки допустимости перехода (immutable)
+        {
+            let v = obj.version(vid).ok_or(AppError::NotFound)?;
+            if !s.from.contains(&v.status) {
+                return Err(AppError::Conflict(
+                    "Недопустимый переход для текущего статуса версии".into(),
+                ));
+            }
+            if !s.caps.iter().any(|c| user.can(c)) {
+                return Err(AppError::Forbidden);
+            }
+            if s.requires_validation {
+                let sc = &cx.schema;
+                let miss = lifecycle::missing_required_fields(sc, otype, bilingual, v);
+                if !miss.is_empty() {
+                    return Err(AppError::Validation(miss));
+                }
+            }
+        }
+        // 2. Замечание для возврата на доработку
+        if s.requires_note {
+            let note = req
+                .note
+                .as_ref()
+                .filter(|n| !n.body.trim().is_empty())
+                .ok_or_else(|| {
+                    AppError::BadRequest("Для возврата на доработку требуется замечание".into())
+                })?;
+            let v = obj.version_mut(vid).unwrap();
+            v.notes.push(ReviewNote {
+                id: Uuid::new_v4(),
+                section: note.section.clone(),
+                field: None,
+                body: note.body.clone(),
+                state: NoteState::Open,
+                created_by: user.sub.clone(),
+                created_at: super::now_str(),
+            });
+        }
+        // 3. Побочные эффекты публикации/снятия с публикации на уровне объекта
+        let now = today();
+        if action == VersionAction::Publish {
+            if let Some(prev) = obj.current_published_version_id
+                && prev != vid
+                && let Some(pv) = obj.version_mut(prev)
+            {
+                pv.status = VersionStatus::Archived;
+                pv.archived_at = Some(now);
+            }
+            obj.current_published_version_id = Some(vid);
+        }
+        if action == VersionAction::Unpublish && obj.current_published_version_id == Some(vid) {
+            obj.current_published_version_id = None;
+        }
+        // 4. Применение статуса к версии
+        {
+            let v = obj.version_mut(vid).unwrap();
+            if action == VersionAction::Publish {
+                v.published_at = Some(now);
+            }
+            if s.to == VersionStatus::Archived {
+                v.archived_at = Some(now);
+            }
+            v.status = s.to;
+        }
+        // 5. Аудит + событие (live-updates) с персональной адресацией
+        let label = obj.version(vid).unwrap().version_label.clone();
+        push_audit(
+            obj,
+            format!("{} — версия {}", s.label, label),
+            &user,
+            Some(format!("{} → {}", from_status.label(), s.to.label())),
+        );
+
+        // авторы объекта (для уведомлений о смене статуса их карточки)
+        let mut authors: Vec<String> = obj.versions.iter().map(|v| v.created_by.clone()).collect();
+        authors.sort();
+        authors.dedup();
+        let (audience_roles, audience_users, message) = match action {
+            VersionAction::Submit => (
+                vec!["moderator".to_string(), "admin".to_string()],
+                vec![],
+                format!("Новая версия на проверку: {}", obj.code),
+            ),
+            VersionAction::Return => (
+                vec![],
+                authors,
+                format!("{} возвращён на доработку", obj.code),
+            ),
+            VersionAction::Approve => (vec![], authors, format!("{} согласован", obj.code)),
+            VersionAction::Publish => (vec![], authors, format!("{} опубликован", obj.code)),
+            VersionAction::Unpublish => {
+                (vec![], authors, format!("{} снят с публикации", obj.code))
+            }
+            _ => (vec![], vec![], format!("{} — {}", obj.code, s.label)),
+        };
+        let ev = airegistry_kernel::events::Event {
+            kind: "version.status".into(),
+            object_id: obj.id,
+            version_id: Some(vid),
+            code: obj.code.clone(),
+            message,
+            actor: user.name.clone(),
+            occurred_at: super::now_str(),
+            audience_roles,
+            audience_users,
+        };
+        Ok((obj.version(vid).unwrap().clone(), ev))
+    })
+    .await?;
+
+    // Сохраняем персональные уведомления (история колокольчика), затем публикуем
+    // событие в шину live-обновлений. Порядок: запись истории не должна терять
+    // событие, поэтому персист — до broadcast. Материализация — за швом ядра
+    // (`events::notify`): реализацию регистрирует продукт (адресаты/почта).
+    airegistry_kernel::events::notify(&ev, &user.sub).await;
+    airegistry_kernel::events::publish(ev);
+    Ok(Json(version))
+}

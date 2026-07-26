@@ -1,0 +1,383 @@
+//! Доменные типы и порт хранилища каталога (объекты, версии, артефакты, замечания, аудит, делегирование доступа).
+//!
+//! Переехали из ядра (фаза 6, шаг 3): ядро — это словарь и загрузчик, доменные
+//! типы и порты принадлежат тому, кто их определяет. Реализацию порта
+//! регистрирует хост в реестре служб (`Platform`), плагин достаёт её по типу.
+
+use async_trait::async_trait;
+use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use airegistry_kernel::domain::models::Translations;
+use airegistry_kernel::error::ApiResult;
+
+/// Имя порта для манифеста и реестра служб.
+pub const OBJECT_REPO: &str = "ObjectRepo";
+/// Имя порта для манифеста и реестра служб.
+pub const ACCESS_REPO: &str = "AccessRepo";
+
+/// Тип объекта — СТРОКОВЫЙ идентификатор из схемы продукта (`ai_service`/`model`
+/// у реестра ИИ, `article`/`monograph` у публикаций). Ядро типы не перечисляет:
+/// их состав объявляет продукт (`ObjectSchema::object_types`), а валидацию при
+/// создании объекта делает каталог. В JSON/БД — та же строка, что и раньше.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(transparent)]
+pub struct ObjectType(pub String);
+
+impl ObjectType {
+    pub fn new(id: impl Into<String>) -> Self {
+        ObjectType(id.into())
+    }
+    /// Строковый идентификатор типа (совпадает с id в схеме продукта и serde).
+    pub fn id(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OperationalStatus {
+    Planned,
+    InDevelopment,
+    Pilot,
+    Production,
+    Suspended,
+    Decommissioned,
+    Archived,
+}
+
+/// Статус версии карточки (единица автомата состояний).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionStatus {
+    Draft,
+    Submitted,
+    InReview,
+    NeedsRework,
+    Approved,
+    Published,
+    Archived,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Visibility {
+    Public,
+    Authenticated,
+    InternalRestricted,
+    AuthorAdminOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactType {
+    Documentation,
+    Repository,
+    ApiSpec,
+    ModelCard,
+    TestReport,
+    Security,
+    Metrics,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactState {
+    Added,
+    Active,
+    Invalid,
+    Removed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NoteState {
+    Open,
+    Resolved,
+    Rejected,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct VersionArtifact {
+    pub id: Uuid,
+    pub artifact_type: ArtifactType,
+    pub title: String,
+    pub url: String,
+    pub visibility: Visibility,
+    pub state: ArtifactState,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewNote {
+    pub id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    pub body: String,
+    pub state: NoteState,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditEvent {
+    pub id: Uuid,
+    pub action: String,
+    pub actor_id: String,
+    pub actor_role: String,
+    pub occurred_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Версия карточки: генерик-поля жизненного цикла + ПРОДУКТОВЫЕ поля, которые
+/// в JSON лежат на верхнем уровне рядом с ними. Состав продуктовых полей описан
+/// эндпоинтом `GET /api/v1/schema` (он же — источник формы на фронте), поэтому
+/// здесь они не перечислены.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CardVersion {
+    pub id: Uuid,
+    pub version_label: String,
+    pub status: VersionStatus,
+    pub visibility: Visibility,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub based_on_version_id: Option<Uuid>,
+    /// Переводы свободнотекстовых полей версии (локаль → поле → значение).
+    #[serde(default, skip_serializing_if = "Translations::is_empty")]
+    #[schema(value_type = Object)]
+    pub translations: Translations,
+    pub created_by: String,
+    pub created_at: NaiveDate,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<NaiveDate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<NaiveDate>,
+    pub artifacts: Vec<VersionArtifact>,
+    pub notes: Vec<ReviewNote>,
+    /// ПРОДУКТОВЫЕ поля версии (фаза 4, шаг 7): карта camelCase-имя → значение.
+    /// Ядро их не перечисляет — состав объявляет схема продукта (`ObjectSchema`),
+    /// хранятся они в JSONB-колонке `data` (шаг 5). `serde(flatten)` сохраняет
+    /// ПРЕЖНЮЮ форму JSON: поля лежат на верхнем уровне версии, как и раньше,
+    /// поэтому фронт и внешние потребители изменений не замечают.
+    #[serde(flatten)]
+    #[schema(ignore)]
+    pub data: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RegistryObject {
+    pub id: Uuid,
+    pub code: String,
+    pub object_type: ObjectType,
+    pub name: String,
+    pub department: String,
+    /// Кампус/институт (опционально) — из справочника `campus` (домен MDM
+    /// «Кампусы/институты», ведётся вручную).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub campus: Option<String>,
+    pub owner: String,
+    pub operational_status: OperationalStatus,
+    pub visibility: Visibility,
+    pub short_description: String,
+    /// Двуязычная карточка: если true, заполнены переводы всех свободнотекстовых
+    /// полей объекта ([`TRANSLATABLE_OBJECT_FIELDS`]) и версий.
+    pub bilingual: bool,
+    /// Переводы свободнотекстовых полей объекта (локаль → поле → значение).
+    #[serde(default, skip_serializing_if = "Translations::is_empty")]
+    #[schema(value_type = Object)]
+    pub translations: Translations,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_published_version_id: Option<Uuid>,
+    pub created_at: NaiveDate,
+    pub updated_at: NaiveDate,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived_at: Option<NaiveDate>,
+    pub versions: Vec<CardVersion>,
+    pub audit: Vec<AuditEvent>,
+}
+
+/// Грант персонального доступа на редактирование объекта (делегирование).
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectAccessGrant {
+    pub username: String,
+    pub granted_by: String,
+    pub granted_at: String,
+}
+
+/// Суб-порт: объекты/каталог (агрегат объект+версии+артефакты+замечания+аудит).
+#[async_trait]
+pub trait ObjectRepo: Send + Sync {
+    async fn list(&self) -> ApiResult<Vec<RegistryObject>>;
+    async fn get(&self, id: Uuid) -> ApiResult<Option<RegistryObject>>;
+    async fn code_exists(&self, code: &str) -> ApiResult<bool>;
+    /// Коды объектов, начинающиеся с `prefix` (например, `SVC-2026-`). Грузит только
+    /// строки-коды, а не весь агрегат — для генерации следующего порядкового номера.
+    async fn codes_with_prefix(&self, prefix: &str) -> ApiResult<Vec<String>>;
+    async fn insert(&self, obj: RegistryObject) -> ApiResult<()>;
+    /// Полная перезапись агрегата (объект + версии/артефакты/замечания/аудит).
+    async fn save(&self, obj: RegistryObject) -> ApiResult<()>;
+    /// Полное удаление объекта (каскадом — версии/артефакты/замечания/аудит/доступы).
+    /// Возвращает `true`, если объект существовал. Только для админ-раздела.
+    async fn delete_object(&self, id: Uuid) -> ApiResult<bool>;
+}
+
+/// Суб-порт: персональный доступ к объекту + миграция идентичности (эти операции
+/// затрагивают версии/замечания/аудит/доступ, поэтому в одном порту).
+#[async_trait]
+pub trait AccessRepo: Send + Sync {
+    /// Гранты персонального доступа объекта (свежие сначала).
+    async fn list_object_access(&self, object_id: Uuid) -> ApiResult<Vec<ObjectAccessGrant>>;
+    /// Выдать доступ (идемпотентно).
+    async fn grant_object_access(
+        &self,
+        object_id: Uuid,
+        username: &str,
+        granted_by: &str,
+    ) -> ApiResult<()>;
+    /// Отозвать доступ. true — если был.
+    async fn revoke_object_access(&self, object_id: Uuid, username: &str) -> ApiResult<bool>;
+
+    /// Перенести идентичность `from` → `to` (миграция локального логина в ЕЛК):
+    /// автор версий/замечаний, актор аудита, персональный доступ. Возвращает число
+    /// затронутых записей версий.
+    async fn reassign_identity(&self, from: &str, to: &str) -> ApiResult<u64>;
+}
+
+/// Пары (ключ поля, базовое RU-значение) переводимых полей версии — ПО СХЕМЕ
+/// продукта. Ядро не знает набор полей: он объявлен дескрипторами (`translatable`,
+/// `only_for`), а значения читаются обобщённо через [`CardVersion::get_field`].
+pub fn version_translatable_pairs(
+    schema: &airegistry_kernel::domain::schema::ObjectSchema,
+    object_type: &ObjectType,
+    v: &CardVersion,
+) -> Vec<(&'static str, String)> {
+    schema
+        .translatable_for(object_type.id())
+        .into_iter()
+        .map(|name| {
+            let val = match v.get_field(name) {
+                serde_json::Value::String(s) => s,
+                // Поле не задано — «пусто» (иначе Null дал бы строку "null",
+                // и незаполненное поле требовало бы перевода).
+                serde_json::Value::Null => String::new(),
+                other => other.to_string(),
+            };
+            (name, val)
+        })
+        .collect()
+}
+
+impl std::fmt::Display for ObjectType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl OperationalStatus {
+    /// Человекочитаемая подпись (для аудита). Аудит пока RU-only — структурная
+    /// локализация запланирована (см. docs/roadmap.md, нюанс i18n на сервере).
+    pub fn label(self) -> &'static str {
+        match self {
+            OperationalStatus::Planned => "Планируется",
+            OperationalStatus::InDevelopment => "Разработка",
+            OperationalStatus::Pilot => "Пилот",
+            OperationalStatus::Production => "Эксплуатация",
+            OperationalStatus::Suspended => "Приостановлен",
+            OperationalStatus::Decommissioned => "Выведен",
+            OperationalStatus::Archived => "Архив",
+        }
+    }
+}
+
+impl VersionStatus {
+    /// Человекочитаемая подпись статуса версии (для аудита).
+    pub fn label(self) -> &'static str {
+        match self {
+            VersionStatus::Draft => "Черновик",
+            VersionStatus::Submitted => "На проверке",
+            VersionStatus::InReview => "Проверка",
+            VersionStatus::NeedsRework => "На доработку",
+            VersionStatus::Approved => "Согласовано",
+            VersionStatus::Published => "Опубликовано",
+            VersionStatus::Archived => "Архив",
+        }
+    }
+}
+
+impl Default for CardVersion {
+    /// Пустая версия: генерик-поля — нейтральные заглушки (перекрываются
+    /// вызывающим), продуктовых полей нет вовсе (`data` пуста).
+    fn default() -> Self {
+        CardVersion {
+            id: Uuid::nil(),
+            version_label: String::new(),
+            status: VersionStatus::Draft,
+            visibility: Visibility::Public,
+            based_on_version_id: None,
+            translations: Translations::default(),
+            created_by: String::new(),
+            created_at: NaiveDate::from_ymd_opt(1970, 1, 1).expect("эпоха 1970-01-01 валидна"),
+            published_at: None,
+            archived_at: None,
+            artifacts: Vec::new(),
+            notes: Vec::new(),
+            data: serde_json::Map::new(),
+        }
+    }
+}
+
+impl CardVersion {
+    /// Значение продуктового поля по camelCase-имени (обобщённый доступ для
+    /// схема-движка: динамическая форма, валидация, хранение). Неизвестное имя
+    /// или отсутствующий ключ → `Null`.
+    pub fn get_field(&self, name: &str) -> serde_json::Value {
+        self.data
+            .get(name)
+            .cloned()
+            .unwrap_or(serde_json::Value::Null)
+    }
+
+    /// Записать продуктовое поле по имени. `Null` удаляет ключ (поле «не задано»).
+    /// Возвращает `true` — набор полей задаёт схема продукта, а не ядро, поэтому
+    /// отказывать по имени здесь нечему (валидация — по схеме, в каталоге).
+    pub fn set_field(&mut self, name: &str, val: serde_json::Value) -> bool {
+        if val.is_null() {
+            self.data.remove(name);
+        } else {
+            self.data.insert(name.to_string(), val);
+        }
+        true
+    }
+
+    pub fn is_field_blank(&self, name: &str) -> bool {
+        match self.get_field(name) {
+            serde_json::Value::Null => true,
+            serde_json::Value::String(s) => s.trim().is_empty(),
+            serde_json::Value::Array(a) => a.is_empty(),
+            _ => false,
+        }
+    }
+}
+
+impl RegistryObject {
+    pub fn version(&self, id: Uuid) -> Option<&CardVersion> {
+        self.versions.iter().find(|v| v.id == id)
+    }
+    pub fn version_mut(&mut self, id: Uuid) -> Option<&mut CardVersion> {
+        self.versions.iter_mut().find(|v| v.id == id)
+    }
+    pub fn published_version(&self) -> Option<&CardVersion> {
+        self.current_published_version_id
+            .and_then(|id| self.version(id))
+    }
+}

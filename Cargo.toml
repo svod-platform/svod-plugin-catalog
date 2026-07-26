@@ -1,0 +1,26 @@
+[package]
+name = "airegistry-catalog-core"
+version = "0.1.0"
+# Версионируется независимо от продукта: совместимость с ядром и другими
+# плагинами объявлена в паспорте (`PluginManifest`) и проверяется на старте.
+edition = "2024"
+
+# Ядро каталога — общая машинерия учётной карточки для ЛЮБОГО продукта платформы
+# (реестр ИИ, реестр публикаций): объекты, версии, жизненный цикл, модерация,
+# артефакты, замечания, персональный доступ, аудит. Конкретные поля объекта
+# описывает продуктовая схема (kernel::domain::schema), а не этот крейт.
+# Зависит ТОЛЬКО от ядра.
+[dependencies]
+airegistry-kernel = { path = "../../kernel", version = "0.1" }
+axum = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+utoipa = { version = "5", features = ["axum_extras", "uuid", "chrono"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde", "clock"] }
+async-trait = "0.1"
+tracing = "0.1"
+# Свои таблицы каталога (объекты, версии, артефакты, замечания, аудит, доступы).
+anyhow = "1"
+diesel-async = { version = "0.9", features = ["postgres", "deadpool"] }
+diesel = { version = "2.3", default-features = false, features = ["postgres_backend", "uuid", "chrono", "serde_json", "64-column-tables"] }

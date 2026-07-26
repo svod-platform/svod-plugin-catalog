@@ -1,0 +1,207 @@
+//! `airegistry-catalog-core` — ядро каталога платформы (фаза 4, шаг 6).
+//!
+//! Общая машинерия учётной карточки для ЛЮБОГО продукта: объекты, версии,
+//! жизненный цикл и модерация, артефакты, замечания, персональный доступ, аудит.
+//! Конкретные ПОЛЯ объекта крейт не знает — их описывает продуктовая схема
+//! (`kernel::domain::schema`), а хранятся они в обобщённом `CardVersion.data`
+//! (шаг 5). Поэтому реестр публикаций сядет на этот же крейт, поменяв только схему.
+//!
+//! Продуктовые зависимости вынесены за швы ядра (шаг 6a): справочник учёток —
+//! `kernel::directory`, материализация уведомлений — `kernel::events::notify`,
+//! проверка ссылок — `kernel::linkcheck`.
+/// Возможности, которые проверяет каталог. Проект решает, каким ролям их выдать.
+pub mod pg;
+pub mod seed;
+pub mod caps {
+    /// Заводить объекты и версии.
+    pub const CREATE: &str = "object.create";
+    /// Модерировать: проверять, согласовывать, публиковать, возвращать.
+    pub const MODERATE: &str = "object.moderate";
+}
+
+pub mod access;
+pub mod dto;
+pub mod handlers;
+pub mod lifecycle;
+pub mod openapi;
+pub mod store;
+
+use axum::routing::{delete, get, post};
+
+use airegistry_kernel::AppState;
+use airegistry_kernel::domain::schema::ObjectSchema;
+use airegistry_kernel::plugin::{Plugin, PluginManifest};
+
+use std::sync::Arc;
+
+use axum::extract::FromRef;
+
+use crate::store::{ACCESS_REPO, AccessRepo, OBJECT_REPO, ObjectRepo};
+
+/// Контекст плагина: только СВОИ порты, а не «всё хранилище».
+/// Собирается из реестра служб один раз; хендлеры получают его через `FromRef`.
+#[derive(Clone)]
+pub struct CatalogCtx {
+    pub objects: Arc<dyn ObjectRepo>,
+    pub grants: Arc<dyn AccessRepo>,
+    /// Схема полей продукта: состав полей карточки, владельческие поля,
+    /// переводимость. Берётся из реестра служб, а не из глобала — иначе два
+    /// продукта в одном процессе делят одну схему, а код до её установки молча
+    /// считает, что полей нет.
+    pub schema: Arc<ObjectSchema>,
+}
+
+impl FromRef<AppState> for CatalogCtx {
+    fn from_ref(p: &AppState) -> Self {
+        CatalogCtx {
+            objects: p.require::<dyn ObjectRepo>(),
+            grants: p.require::<dyn AccessRepo>(),
+            schema: p.require::<ObjectSchema>(),
+        }
+    }
+}
+
+/// Плагин каталога. Базовая машинерия продукта — включён по умолчанию;
+/// выключать имеет смысл только в сборке без каталога вообще.
+pub struct CatalogPlugin;
+
+#[async_trait::async_trait]
+impl Plugin for CatalogPlugin {
+    fn manifest(&self) -> PluginManifest {
+        PluginManifest {
+            id: "catalog",
+            version: env!("CARGO_PKG_VERSION"),
+            kernel: ">=0.1, <0.2",
+            name: "Каталог",
+            deps: &[],
+            default_enabled: true,
+            requires: &[OBJECT_REPO, ACCESS_REPO],
+            provides: &[],
+        }
+    }
+
+    fn wire(&self, platform: &AppState) {
+        // Значения «из жизни» для справочников и перенос авторства знает тот, кто
+        // владеет объектами, — каталог. Раньше это закрывал хост.
+        let objects = platform.require::<dyn store::ObjectRepo>();
+        airegistry_kernel::suggestions::set_provider(Box::new(move |kind: &str| {
+            let (objects, kind) = (objects.clone(), kind.to_string());
+            Box::pin(async move {
+                let objs = objects.list().await.unwrap_or_default();
+                let mut v: Vec<String> = match kind.as_str() {
+                    "department" => objs.iter().map(|o| o.department.clone()).collect(),
+                    "owner" => objs.iter().map(|o| o.owner.clone()).collect(),
+                    "campus" => objs.iter().filter_map(|o| o.campus.clone()).collect(),
+                    "object" => objs.iter().map(|o| o.code.clone()).collect(),
+                    other => objs
+                        .iter()
+                        .flat_map(|o| o.versions.iter())
+                        .filter_map(|ver| {
+                            let field = match other {
+                                "deployment_zone" => "deploymentZone",
+                                "model_class" => "modelClass",
+                                _ => return None,
+                            };
+                            ver.get_field(field).as_str().map(str::to_string)
+                        })
+                        .collect(),
+                };
+                v.retain(|s| !s.trim().is_empty());
+                v.sort();
+                v.dedup();
+                v
+            })
+        }));
+
+        let access = platform.require::<dyn store::AccessRepo>();
+        airegistry_kernel::authorship::set_reassigner(Box::new(move |from, to| {
+            let access = access.clone();
+            Box::pin(async move {
+                access
+                    .reassign_identity(&from, &to)
+                    .await
+                    .map(|n| n as usize)
+                    .unwrap_or(0)
+            })
+        }));
+    }
+
+    /// Свои таблицы каталога — свои реализации портов (и демо-наполнение).
+    async fn provide_ports(
+        &self,
+        storage: &airegistry_kernel::storage::Storage,
+        platform: &mut airegistry_kernel::platform::Platform,
+    ) -> anyhow::Result<()> {
+        pg::provide(storage, platform).await
+    }
+
+    fn openapi(&self) -> Option<utoipa::openapi::OpenApi> {
+        Some(<openapi::PluginApi as utoipa::OpenApi>::openapi())
+    }
+
+    fn routes(&self) -> axum::Router<AppState> {
+        use handlers::{access, artifacts, identity, moderation, notes, objects, versions};
+        axum::Router::new()
+            .route(
+                "/objects",
+                get(objects::list_objects).post(objects::create_object),
+            )
+            .route(
+                "/objects/{id}",
+                get(objects::get_object)
+                    .patch(objects::update_object)
+                    .delete(objects::delete_object),
+            )
+            .route("/objects/{id}/archive", post(objects::archive_object))
+            .route("/objects/{id}/unarchive", post(objects::unarchive_object))
+            .route("/objects/{id}/audit", get(moderation::get_audit))
+            .route(
+                "/objects/{id}/access",
+                get(access::list_access).post(access::grant_access),
+            )
+            .route(
+                "/objects/{id}/access/{username}",
+                delete(access::revoke_access),
+            )
+            .route("/objects/{id}/versions", post(versions::create_version))
+            .route(
+                "/objects/{id}/versions/{version_id}",
+                get(versions::get_version)
+                    .patch(versions::update_version)
+                    .delete(versions::delete_version),
+            )
+            .route(
+                "/objects/{id}/versions/{version_id}/actions",
+                post(versions::version_action),
+            )
+            .route(
+                "/objects/{id}/versions/{version_id}/artifacts",
+                post(artifacts::add_artifact),
+            )
+            .route(
+                "/objects/{id}/versions/{version_id}/artifacts/check",
+                post(artifacts::check_links),
+            )
+            .route(
+                "/objects/{id}/versions/{version_id}/artifacts/{artifact_id}",
+                delete(artifacts::delete_artifact),
+            )
+            .route(
+                "/objects/{id}/versions/{version_id}/notes",
+                post(notes::add_note),
+            )
+            .route(
+                "/objects/{id}/versions/{version_id}/notes/{note_id}/resolve",
+                post(notes::resolve_note),
+            )
+            .route("/moderation", get(moderation::moderation_queue))
+            // Переназначение авторства карточек: операция НАД ОБЪЕКТАМИ каталога,
+            // поэтому живёт здесь, а не в плагине аутентификации (сцепку прятал
+            // общий агрегат хранилища).
+            .route("/admin/identities", get(identity::list_identities))
+            .route(
+                "/admin/identity/reassign",
+                post(identity::reassign_identity),
+            )
+    }
+}

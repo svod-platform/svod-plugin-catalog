@@ -1,0 +1,193 @@
+//! Объекты запросов/ответов каталога (utoipa-схемы).
+use crate::lifecycle::VersionAction;
+use crate::store::{
+    ArtifactType, CardVersion, ObjectType, OperationalStatus, RegistryObject, Visibility,
+};
+use airegistry_kernel::domain::models::Translations;
+use airegistry_kernel::domain::schema::ObjectSchema;
+use serde::{Deserialize, Serialize};
+use utoipa::{IntoParams, ToSchema};
+use uuid::Uuid;
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[serde(rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+pub struct ListQuery {
+    /// Фильтр по типу объекта
+    pub object_type: Option<ObjectType>,
+    /// Фильтр по эксплуатационному статусу
+    pub status: Option<OperationalStatus>,
+    /// Только опубликованные (true) / неопубликованные (false)
+    pub published: Option<bool>,
+    /// Полнотекстовый поиск по названию, коду, владельцу, подразделению
+    pub q: Option<String>,
+    /// Показывать архивные объекты (только администратору; для админ-раздела «Объекты»)
+    pub include_archived: Option<bool>,
+}
+
+/// Краткая карточка для списка каталога.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectSummary {
+    pub id: Uuid,
+    pub code: String,
+    pub object_type: ObjectType,
+    pub name: String,
+    pub bilingual: bool,
+    #[serde(skip_serializing_if = "Translations::is_empty")]
+    #[schema(value_type = Object)]
+    pub translations: Translations,
+    pub department: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub campus: Option<String>,
+    pub owner: String,
+    pub operational_status: OperationalStatus,
+    pub visibility: Visibility,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub technical_owner: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub published_version_label: Option<String>,
+    pub version_count: usize,
+    /// Объект в архиве (скрыт из каталога; виден только в админ-разделе «Объекты»).
+    pub archived: bool,
+}
+
+impl ObjectSummary {
+    pub fn of(o: &RegistryObject, schema: &ObjectSchema) -> Self {
+        // Технический владелец — поле версии; берём из опубликованной, иначе из последней.
+        let face = o.published_version().or_else(|| o.versions.last());
+        ObjectSummary {
+            id: o.id,
+            code: o.code.clone(),
+            object_type: o.object_type.clone(),
+            name: o.name.clone(),
+            bilingual: o.bilingual,
+            translations: o.translations.clone(),
+            department: o.department.clone(),
+            campus: o.campus.clone(),
+            owner: o.owner.clone(),
+            operational_status: o.operational_status,
+            visibility: o.visibility,
+            // «Ответственный» для списка каталога: последнее из полей, помеченных в
+            // схеме как владельческие (у реестра ИИ это технический владелец).
+            // Имён продуктовых полей каталог не знает — берёт их из схемы.
+            technical_owner: face.and_then(|v| {
+                schema
+                    .owner_fields()
+                    .last()
+                    .map(|f| v.get_field(f).as_str().unwrap_or_default().to_string())
+                    .filter(|s| !s.trim().is_empty())
+            }),
+            published_version_label: o.published_version().map(|v| v.version_label.clone()),
+            version_count: o.versions.len(),
+            archived: o.archived_at.is_some(),
+        }
+    }
+}
+
+/// Элемент очереди модерации: объект + версия на проверке.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ModerationItem {
+    pub object: ObjectSummary,
+    pub version: CardVersion,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateObjectRequest {
+    pub object_type: ObjectType,
+    // Код объекта не принимается от клиента — генерируется на сервере
+    // (SVC-ГГГГ-NNN / MDL-ГГГГ-NNN) и неизменяем после создания.
+    pub name: String,
+    pub department: String,
+    #[serde(default)]
+    pub campus: Option<String>,
+    pub owner: String,
+    #[serde(default)]
+    pub short_description: String,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateObjectRequest {
+    pub name: Option<String>,
+    pub department: Option<String>,
+    pub campus: Option<String>,
+    pub owner: Option<String>,
+    pub short_description: Option<String>,
+    pub operational_status: Option<OperationalStatus>,
+    pub visibility: Option<Visibility>,
+    // Двуязычность: флаг и переводы полей объекта (локаль → поле → значение).
+    pub bilingual: Option<bool>,
+    #[schema(value_type = Option<std::collections::HashMap<String, std::collections::HashMap<String, String>>>)]
+    pub translations: Option<Translations>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+/// Патч версии: видимость/переводы + продуктовые поля на верхнем уровне
+/// (их состав описан `GET /api/v1/schema`; неизвестные схеме ключи → 400).
+#[serde(rename_all = "camelCase")]
+pub struct UpdateVersionRequest {
+    /// Видимость версии (генерик — часть ACL, не продуктовое поле).
+    pub visibility: Option<Visibility>,
+    /// Переводы свободнотекстовых полей (локаль → поле → значение).
+    #[schema(value_type = Object)]
+    pub translations: Option<Translations>,
+    /// ПРОДУКТОВЫЕ поля версии: карта camelCase-имя → значение (фаза 4, шаг 7).
+    /// Набор задаёт схема продукта, поэтому DTO их не перечисляет; неизвестные
+    /// схеме ключи отвергаются. `serde(flatten)` сохраняет прежнюю форму запроса
+    /// (поля на верхнем уровне) — фронт не меняется.
+    #[serde(flatten)]
+    #[schema(ignore)]
+    pub data: serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteInput {
+    pub section: Option<String>,
+    pub body: String,
+}
+
+/// Запрос на выполнение действия жизненного цикла версии.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ActionRequest {
+    pub action: VersionAction,
+    /// Замечание (обязательно для действия `return`).
+    pub note: Option<NoteInput>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateArtifactRequest {
+    pub artifact_type: ArtifactType,
+    pub title: String,
+    pub url: String,
+    pub visibility: Visibility,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateNoteRequest {
+    pub section: Option<String>,
+    pub body: String,
+}
+
+/// Запись персонального доступа для UI (логин + отображаемое имя + кто/когда выдал).
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessEntry {
+    pub username: String,
+    pub name: String,
+    pub granted_by: String,
+    pub granted_at: String,
+}
+
+/// Выдача персонального доступа.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct GrantAccessRequest {
+    pub username: String,
+}
