@@ -9,8 +9,9 @@
 //! Продуктовые зависимости вынесены за швы ядра (шаг 6a): справочник учёток —
 //! `kernel::directory`, материализация уведомлений — `kernel::events::notify`,
 //! проверка ссылок — `kernel::linkcheck`.
-/// Возможности, которые проверяет каталог. Проект решает, каким ролям их выдать.
 pub mod pg;
+/// Возможности, которые проверяет каталог. Проект решает, каким ролям их выдать.
+mod schema_sql;
 pub mod seed;
 pub mod caps {
     /// Заводить объекты и версии.
@@ -111,6 +112,11 @@ impl Plugin for CatalogPlugin {
 
     fn openapi(&self) -> Option<utoipa::openapi::OpenApi> {
         Some(<openapi::PluginApi as utoipa::OpenApi>::openapi())
+    }
+
+    /// Свои таблицы плагин привозит с собой.
+    fn migrations(&self) -> &'static [airegistry_kernel::migrations::Migration] {
+        schema_sql::MIGRATIONS
     }
 
     fn routes(&self) -> axum::Router<AppState> {
