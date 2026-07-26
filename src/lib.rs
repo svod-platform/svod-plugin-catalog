@@ -86,6 +86,7 @@ impl Plugin for CatalogPlugin {
                 <dyn store::AccessRepo as Port>::NAME,
             ],
             provides: &[],
+            features: &["objects"],
         }
     }
 
