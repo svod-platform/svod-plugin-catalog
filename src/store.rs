@@ -13,11 +13,6 @@ use uuid::Uuid;
 use airegistry_kernel::domain::models::Translations;
 use airegistry_kernel::error::ApiResult;
 
-/// Имя порта для манифеста и реестра служб.
-pub const OBJECT_REPO: &str = "ObjectRepo";
-/// Имя порта для манифеста и реестра служб.
-pub const ACCESS_REPO: &str = "AccessRepo";
-
 /// Тип объекта — СТРОКОВЫЙ идентификатор из схемы продукта (`ai_service`/`model`
 /// у реестра ИИ, `article`/`monograph` у публикаций). Ядро типы не перечисляет:
 /// их состав объявляет продукт (`ObjectSchema::object_types`), а валидацию при
@@ -381,3 +376,7 @@ impl RegistryObject {
             .and_then(|id| self.version(id))
     }
 }
+
+airegistry_kernel::port!(dyn ObjectRepo, "ObjectRepo");
+
+airegistry_kernel::port!(dyn AccessRepo, "AccessRepo");

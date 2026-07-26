@@ -26,6 +26,7 @@ pub mod lifecycle;
 pub mod openapi;
 pub mod store;
 
+use airegistry_kernel::platform::Port;
 use axum::routing::{delete, get, post};
 
 use airegistry_kernel::AppState;
@@ -36,7 +37,7 @@ use std::sync::Arc;
 
 use axum::extract::FromRef;
 
-use crate::store::{ACCESS_REPO, AccessRepo, OBJECT_REPO, ObjectRepo};
+use crate::store::{AccessRepo, ObjectRepo};
 
 /// Контекст плагина: только СВОИ порты, а не «всё хранилище».
 /// Собирается из реестра служб один раз; хендлеры получают его через `FromRef`.
@@ -79,7 +80,10 @@ impl Plugin for CatalogPlugin {
             name: "Каталог",
             deps: &[],
             default_enabled: true,
-            requires: &[OBJECT_REPO, ACCESS_REPO],
+            requires: &[
+                <dyn store::ObjectRepo as Port>::NAME,
+                <dyn store::AccessRepo as Port>::NAME,
+            ],
             provides: &[],
         }
     }
@@ -95,15 +99,13 @@ impl Plugin for CatalogPlugin {
         // кто владеет объектами, — каталог. Кладём источники в реестр рядом со
         // своими портами (раньше это были глобальные провайдеры процесса).
         let objects = platform.require::<dyn store::ObjectRepo>();
-        platform.provide::<dyn airegistry_kernel::suggestions::Suggestions>(
-            airegistry_kernel::suggestions::SUGGESTIONS,
-            Arc::new(CatalogSuggestions { objects }),
-        );
+        platform.provide::<dyn airegistry_kernel::suggestions::Suggestions>(Arc::new(
+            CatalogSuggestions { objects },
+        ));
         let grants = platform.require::<dyn store::AccessRepo>();
-        platform.provide::<dyn airegistry_kernel::authorship::Authorship>(
-            airegistry_kernel::authorship::AUTHORSHIP,
-            Arc::new(CatalogAuthorship { grants }),
-        );
+        platform.provide::<dyn airegistry_kernel::authorship::Authorship>(Arc::new(
+            CatalogAuthorship { grants },
+        ));
         Ok(())
     }
 

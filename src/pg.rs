@@ -939,7 +939,6 @@ pub async fn provide(
     storage: &Storage,
     platform: &mut airegistry_kernel::platform::Platform,
 ) -> anyhow::Result<()> {
-    use crate::store::{ACCESS_REPO, OBJECT_REPO};
     match storage {
         Storage::Postgres(pool) => {
             let s = Arc::new(PgCatalog {
@@ -952,16 +951,16 @@ pub async fn provide(
                     s.write_aggregate(o, false).await?;
                 }
             }
-            platform.provide::<dyn ObjectRepo>(OBJECT_REPO, s.clone());
-            platform.provide::<dyn AccessRepo>(ACCESS_REPO, s);
+            platform.provide::<dyn ObjectRepo>(s.clone());
+            platform.provide::<dyn AccessRepo>(s);
         }
         Storage::Memory { seed_demo } => {
             let s = Arc::new(MemCatalog::default());
             if *seed_demo {
                 *s.objects.write().unwrap() = crate::seed::seed();
             }
-            platform.provide::<dyn ObjectRepo>(OBJECT_REPO, s.clone());
-            platform.provide::<dyn AccessRepo>(ACCESS_REPO, s);
+            platform.provide::<dyn ObjectRepo>(s.clone());
+            platform.provide::<dyn AccessRepo>(s);
         }
     }
     Ok(())
