@@ -104,7 +104,7 @@ pub async fn check_links(
     for a in &v.artifacts {
         let Some(checker) = cx
             .platform
-            .get::<airegistry_kernel::linkcheck::LinkChecker>()
+            .get::<dyn airegistry_kernel::linkcheck::LinkChecker>()
         else {
             return Err(AppError::NotFound);
         };
