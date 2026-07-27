@@ -11,8 +11,8 @@ use super::{mutate, push_audit};
 use crate::dto::CreateArtifactRequest;
 use crate::lifecycle::is_editable;
 use crate::store::{ArtifactState, VersionArtifact};
-use airegistry_kernel::error::{ApiResult, AppError};
-use airegistry_kernel::session::CurrentUser;
+use svod_kernel::error::{ApiResult, AppError};
+use svod_kernel::session::CurrentUser;
 
 #[utoipa::path(
     post, path = "/api/v1/objects/{id}/versions/{version_id}/artifacts", tag = "artifacts",
@@ -37,7 +37,7 @@ pub async fn add_artifact(
     }
     // HTTP запрещён — только HTTPS; незащищённый http:// может задать лишь админ.
     if req.url.trim().to_ascii_lowercase().starts_with("http://")
-        && !user.can(airegistry_kernel::authz::caps::ADMIN)
+        && !user.can(svod_kernel::authz::caps::ADMIN)
     {
         return Err(AppError::BadRequest(
             "HTTP-ссылки запрещены — используйте HTTPS (http может задать только администратор)"
@@ -92,7 +92,7 @@ pub async fn check_links(
     CurrentUser(user): CurrentUser,
     Path((id, vid)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    if !airegistry_kernel::linkcheck::enabled(&cx.platform) {
+    if !svod_kernel::linkcheck::enabled(&cx.platform) {
         return Err(AppError::Forbidden); // фича выключена (DISABLE_LINK_CHECK)
     }
     let obj = cx.objects.get(id).await?.ok_or(AppError::NotFound)?;
@@ -102,10 +102,7 @@ pub async fn check_links(
 
     let mut out = Vec::with_capacity(v.artifacts.len());
     for a in &v.artifacts {
-        let Some(checker) = cx
-            .platform
-            .get::<dyn airegistry_kernel::linkcheck::LinkChecker>()
-        else {
+        let Some(checker) = cx.platform.get::<dyn svod_kernel::linkcheck::LinkChecker>() else {
             return Err(AppError::NotFound);
         };
         let chk = checker.check_url(&a.url).await;

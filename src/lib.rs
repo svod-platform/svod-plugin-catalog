@@ -1,4 +1,4 @@
-//! `airegistry-catalog-core` — ядро каталога платформы (фаза 4, шаг 6).
+//! `svod-plugin-catalog` — ядро каталога платформы (фаза 4, шаг 6).
 //!
 //! Общая машинерия учётной карточки для ЛЮБОГО продукта: объекты, версии,
 //! жизненный цикл и модерация, артефакты, замечания, персональный доступ, аудит.
@@ -27,12 +27,12 @@ pub mod lifecycle;
 pub mod openapi;
 pub mod store;
 
-use airegistry_kernel::platform::Port;
 use axum::routing::{delete, get, post};
+use svod_kernel::platform::Port;
 
-use airegistry_kernel::AppState;
-use airegistry_kernel::domain::schema::ObjectSchema;
-use airegistry_kernel::plugin::{Plugin, PluginManifest};
+use svod_kernel::AppState;
+use svod_kernel::domain::schema::ObjectSchema;
+use svod_kernel::plugin::{Plugin, PluginManifest};
 
 use std::sync::Arc;
 
@@ -93,21 +93,21 @@ impl Plugin for CatalogPlugin {
     /// Свои таблицы каталога — свои реализации портов (и демо-наполнение).
     async fn provide_ports(
         &self,
-        storage: &airegistry_kernel::storage::Storage,
-        platform: &mut airegistry_kernel::platform::Platform,
+        storage: &svod_kernel::storage::Storage,
+        platform: &mut svod_kernel::platform::Platform,
     ) -> anyhow::Result<()> {
         pg::provide(storage, platform).await?;
         // Значения «из жизни» для справочников и перенос авторства знает тот,
         // кто владеет объектами, — каталог. Кладём источники в реестр рядом со
         // своими портами (раньше это были глобальные провайдеры процесса).
         let objects = platform.require::<dyn store::ObjectRepo>();
-        platform.provide::<dyn airegistry_kernel::suggestions::Suggestions>(Arc::new(
+        platform.provide::<dyn svod_kernel::suggestions::Suggestions>(Arc::new(
             CatalogSuggestions { objects },
         ));
         let grants = platform.require::<dyn store::AccessRepo>();
-        platform.provide::<dyn airegistry_kernel::authorship::Authorship>(Arc::new(
-            CatalogAuthorship { grants },
-        ));
+        platform.provide::<dyn svod_kernel::authorship::Authorship>(Arc::new(CatalogAuthorship {
+            grants,
+        }));
         Ok(())
     }
 
@@ -116,7 +116,7 @@ impl Plugin for CatalogPlugin {
     }
 
     /// Свои таблицы плагин привозит с собой.
-    fn migrations(&self) -> &'static [airegistry_kernel::migrations::Migration] {
+    fn migrations(&self) -> &'static [svod_kernel::migrations::Migration] {
         schema_sql::MIGRATIONS
     }
 
@@ -193,7 +193,7 @@ struct CatalogSuggestions {
 }
 
 #[async_trait::async_trait]
-impl airegistry_kernel::suggestions::Suggestions for CatalogSuggestions {
+impl svod_kernel::suggestions::Suggestions for CatalogSuggestions {
     async fn values(&self, kind: &str) -> Vec<String> {
         let objs = self.objects.list().await.unwrap_or_default();
         let mut v: Vec<String> = match kind {
@@ -227,7 +227,7 @@ struct CatalogAuthorship {
 }
 
 #[async_trait::async_trait]
-impl airegistry_kernel::authorship::Authorship for CatalogAuthorship {
+impl svod_kernel::authorship::Authorship for CatalogAuthorship {
     async fn reassign(&self, from: String, to: String) -> u64 {
         self.grants.reassign_identity(&from, &to).await.unwrap_or(0)
     }

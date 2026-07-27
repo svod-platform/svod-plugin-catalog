@@ -3,9 +3,9 @@ use crate::lifecycle::VersionAction;
 use crate::store::{
     ArtifactType, CardVersion, ObjectType, OperationalStatus, RegistryObject, Visibility,
 };
-use airegistry_kernel::domain::models::Translations;
-use airegistry_kernel::domain::schema::ObjectSchema;
 use serde::{Deserialize, Serialize};
+use svod_kernel::domain::models::Translations;
+use svod_kernel::domain::schema::ObjectSchema;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 

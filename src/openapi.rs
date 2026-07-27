@@ -45,7 +45,7 @@ use utoipa::OpenApi;
     components(schemas(
         // Роль — тип ядра, но в спеку её приносит тот, чья схема на неё
         // ссылается (`AuditEvent`), а не оболочка продукта.
-        airegistry_kernel::domain::access::Role,
+        svod_kernel::domain::access::Role,
         crate::store::RegistryObject,
         crate::store::CardVersion,
         crate::store::VersionArtifact,

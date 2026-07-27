@@ -1,5 +1,5 @@
 [package]
-name = "airegistry-catalog-core"
+name = "svod-plugin-catalog"
 version = "0.1.0"
 # Версионируется независимо от продукта: совместимость с ядром и другими
 # плагинами объявлена в паспорте (`PluginManifest`) и проверяется на старте.
@@ -11,7 +11,7 @@ edition = "2024"
 # описывает продуктовая схема (kernel::domain::schema), а не этот крейт.
 # Зависит ТОЛЬКО от ядра.
 [dependencies]
-airegistry-kernel = { path = "../../kernel", version = "0.1" }
+svod-kernel = { path = "../../kernel", version = "0.1" }
 axum = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

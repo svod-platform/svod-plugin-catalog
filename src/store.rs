@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use airegistry_kernel::domain::models::Translations;
-use airegistry_kernel::error::ApiResult;
+use svod_kernel::domain::models::Translations;
+use svod_kernel::error::ApiResult;
 
 /// Тип объекта — СТРОКОВЫЙ идентификатор из схемы продукта (`ai_service`/`model`
 /// у реестра ИИ, `article`/`monograph` у публикаций). Ядро типы не перечисляет:
@@ -252,7 +252,7 @@ pub trait AccessRepo: Send + Sync {
 /// продукта. Ядро не знает набор полей: он объявлен дескрипторами (`translatable`,
 /// `only_for`), а значения читаются обобщённо через [`CardVersion::get_field`].
 pub fn version_translatable_pairs(
-    schema: &airegistry_kernel::domain::schema::ObjectSchema,
+    schema: &svod_kernel::domain::schema::ObjectSchema,
     object_type: &ObjectType,
     v: &CardVersion,
 ) -> Vec<(&'static str, String)> {
@@ -377,6 +377,6 @@ impl RegistryObject {
     }
 }
 
-airegistry_kernel::port!(dyn ObjectRepo, "ObjectRepo");
+svod_kernel::port!(dyn ObjectRepo, "ObjectRepo");
 
-airegistry_kernel::port!(dyn AccessRepo, "AccessRepo");
+svod_kernel::port!(dyn AccessRepo, "AccessRepo");

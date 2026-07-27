@@ -10,8 +10,8 @@ use uuid::Uuid;
 use super::{mutate, now_str, push_audit};
 use crate::dto::CreateNoteRequest;
 use crate::store::{NoteState, ReviewNote};
-use airegistry_kernel::error::{ApiResult, AppError};
-use airegistry_kernel::session::CurrentUser;
+use svod_kernel::error::{ApiResult, AppError};
+use svod_kernel::session::CurrentUser;
 
 #[utoipa::path(
     post, path = "/api/v1/objects/{id}/versions/{version_id}/notes", tag = "notes",

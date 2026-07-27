@@ -13,9 +13,9 @@ use crate::access;
 use crate::dto::{ActionRequest, UpdateVersionRequest};
 use crate::lifecycle::{self, VersionAction, is_editable};
 use crate::store::{CardVersion, NoteState, ReviewNote, VersionStatus};
-use airegistry_kernel::domain::schema::FieldKind;
-use airegistry_kernel::error::{ApiResult, AppError};
-use airegistry_kernel::session::CurrentUser;
+use svod_kernel::domain::schema::FieldKind;
+use svod_kernel::error::{ApiResult, AppError};
+use svod_kernel::session::CurrentUser;
 
 /// Параметр создания версии: `?major=true` — мажорный бамп (несовместимые
 /// изменения), иначе минорный инкремент.
@@ -93,7 +93,7 @@ pub async fn delete_version(
     mutate(&cx, id, |obj| {
         let v = obj.version(vid).ok_or(AppError::NotFound)?;
         // Только автор версии или администратор.
-        if !user.can(airegistry_kernel::authz::caps::ADMIN) && v.created_by != user.sub {
+        if !user.can(svod_kernel::authz::caps::ADMIN) && v.created_by != user.sub {
             return Err(AppError::Forbidden);
         }
         // Удалять можно только рабочие версии — черновик / на доработку
@@ -197,7 +197,7 @@ pub async fn update_version(
                 }
             }
             if let Some(tr) = req.translations {
-                airegistry_kernel::domain::models::merge_translations(&mut v.translations, tr);
+                svod_kernel::domain::models::merge_translations(&mut v.translations, tr);
             }
             if let Some(x) = req.visibility {
                 v.visibility = x;
@@ -218,7 +218,7 @@ pub async fn update_version(
     responses(
         (status = 200, body = CardVersion),
         (status = 401), (status = 403), (status = 404), (status = 409),
-        (status = 422, description = "Не заполнены обязательные поля", body = airegistry_kernel::error::ErrorBody)
+        (status = 422, description = "Не заполнены обязательные поля", body = svod_kernel::error::ErrorBody)
     )
 )]
 pub async fn version_action(
@@ -332,7 +332,7 @@ pub async fn version_action(
             }
             _ => (vec![], vec![], format!("{} — {}", obj.code, s.label)),
         };
-        let ev = airegistry_kernel::events::Event {
+        let ev = svod_kernel::events::Event {
             kind: "version.status".into(),
             object_id: obj.id,
             version_id: Some(vid),
@@ -351,7 +351,7 @@ pub async fn version_action(
     // событие в шину live-обновлений. Порядок: запись истории не должна терять
     // событие, поэтому персист — до broadcast. Материализация — за швом ядра
     // (`events::notify`): реализацию регистрирует продукт (адресаты/почта).
-    airegistry_kernel::events::notify(&cx.platform, &ev, &user.sub).await;
-    airegistry_kernel::events::publish(&cx.platform, ev);
+    svod_kernel::events::notify(&cx.platform, &ev, &user.sub).await;
+    svod_kernel::events::publish(&cx.platform, ev);
     Ok(Json(version))
 }

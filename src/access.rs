@@ -5,8 +5,8 @@
 //! конкретного блока. В ядре остались только `AuthUser` и `Role` — общие
 //! примитивы личности (позже станут возможностями, объявляемыми проектом).
 use crate::store::{CardVersion, RegistryObject, VersionArtifact, Visibility};
-use airegistry_kernel::domain::access::AuthUser;
-use airegistry_kernel::domain::schema::ObjectSchema;
+use svod_kernel::domain::access::AuthUser;
+use svod_kernel::domain::schema::ObjectSchema;
 
 fn visibility_rank(v: Visibility) -> u8 {
     match v {

@@ -1,8 +1,8 @@
 //! Автомат состояний версии карточки и серверная валидация (концепция §2.7, §9).
 //! Зеркалит airegistry-frontend/src/lifecycle.ts.
 use crate::store::{CardVersion, ObjectType, VersionStatus};
-use airegistry_kernel::domain::access::AuthUser;
 use serde::{Deserialize, Serialize};
+use svod_kernel::domain::access::AuthUser;
 use utoipa::ToSchema;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -84,7 +84,7 @@ pub fn spec(action: VersionAction) -> ActionSpec {
             label: "Снять с публикации",
             from: &[Published],
             to: Archived,
-            caps: &[airegistry_kernel::authz::caps::ADMIN],
+            caps: &[svod_kernel::authz::caps::ADMIN],
             requires_note: false,
             requires_validation: false,
         },
@@ -92,7 +92,7 @@ pub fn spec(action: VersionAction) -> ActionSpec {
             label: "Архивировать версию",
             from: &[Draft, NeedsRework, Approved],
             to: Archived,
-            caps: &[airegistry_kernel::authz::caps::ADMIN],
+            caps: &[svod_kernel::authz::caps::ADMIN],
             requires_note: false,
             requires_validation: false,
         },
@@ -134,7 +134,7 @@ pub fn available_actions(status: VersionStatus, user: &AuthUser) -> Vec<VersionA
 /// также обязательны. Проверка «пусто» — через `CardVersion::is_field_blank` (шаг 3
 /// обобщит её на JSONB `data`).
 pub fn missing_required_fields(
-    schema: &airegistry_kernel::domain::schema::ObjectSchema,
+    schema: &svod_kernel::domain::schema::ObjectSchema,
     object_type: ObjectType,
     bilingual: bool,
     v: &CardVersion,
@@ -151,11 +151,8 @@ pub fn missing_required_fields(
     // переводимого поля версии.
     if bilingual {
         let pairs = crate::store::version_translatable_pairs(schema, &object_type, v);
-        for f in airegistry_kernel::domain::models::missing_en_translations(
-            &pairs,
-            &v.translations,
-            "en",
-        ) {
+        for f in svod_kernel::domain::models::missing_en_translations(&pairs, &v.translations, "en")
+        {
             miss.push(format!("{} (англ.)", schema.label_of(f)));
         }
     }
@@ -191,8 +188,8 @@ mod tests {
 
     /// Роли объявляет проект, поэтому тест каталога заводит свою минимальную
     /// модель: важно не «кто такой автор», а что переход требует возможности.
-    fn model() -> std::sync::Arc<airegistry_kernel::authz::RoleModel> {
-        use airegistry_kernel::authz::{RoleDef, RoleModel};
+    fn model() -> std::sync::Arc<svod_kernel::authz::RoleModel> {
+        use svod_kernel::authz::{RoleDef, RoleModel};
         std::sync::Arc::new(RoleModel {
             roles: vec![
                 RoleDef {
@@ -234,7 +231,7 @@ mod tests {
         AuthUser {
             sub: "u".into(),
             name: "Пользователь".into(),
-            role: airegistry_kernel::domain::access::Role::new(role),
+            role: svod_kernel::domain::access::Role::new(role),
             model: Some(model()),
         }
     }

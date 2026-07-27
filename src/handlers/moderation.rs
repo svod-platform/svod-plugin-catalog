@@ -9,8 +9,8 @@ use uuid::Uuid;
 use crate::access;
 use crate::dto::{ModerationItem, ObjectSummary};
 use crate::store::{AuditEvent, VersionStatus};
-use airegistry_kernel::error::{ApiResult, AppError};
-use airegistry_kernel::session::CurrentUser;
+use svod_kernel::error::{ApiResult, AppError};
+use svod_kernel::session::CurrentUser;
 
 #[utoipa::path(
     get, path = "/api/v1/moderation", tag = "versions",

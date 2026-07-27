@@ -17,11 +17,9 @@ use diesel::prelude::*;
 use diesel_async::{AsyncConnection, RunQueryDsl};
 use uuid::Uuid;
 
-use airegistry_kernel::domain::schema::ObjectSchema;
-use airegistry_kernel::error::ApiResult;
-use airegistry_kernel::storage::{
-    PgPool, Storage, dec, enc, internal, json_to_trans, trans_to_json,
-};
+use svod_kernel::domain::schema::ObjectSchema;
+use svod_kernel::error::ApiResult;
+use svod_kernel::storage::{PgPool, Storage, dec, enc, internal, json_to_trans, trans_to_json};
 
 use crate::store::{
     AccessRepo, AuditEvent, CardVersion, ObjectAccessGrant, ObjectRepo, RegistryObject, ReviewNote,
@@ -937,7 +935,7 @@ impl AccessRepo for MemCatalog {
 /// и знать про него должен он, а не хост.
 pub async fn provide(
     storage: &Storage,
-    platform: &mut airegistry_kernel::platform::Platform,
+    platform: &mut svod_kernel::platform::Platform,
 ) -> anyhow::Result<()> {
     match storage {
         Storage::Postgres(pool) => {

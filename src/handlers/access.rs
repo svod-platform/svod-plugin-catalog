@@ -11,9 +11,9 @@ use uuid::Uuid;
 use crate::access;
 use crate::dto::{AccessEntry, GrantAccessRequest};
 use crate::store::ObjectAccessGrant;
-use airegistry_kernel::domain::access::AuthUser;
-use airegistry_kernel::error::{ApiResult, AppError};
-use airegistry_kernel::session::CurrentUser;
+use svod_kernel::domain::access::AuthUser;
+use svod_kernel::error::{ApiResult, AppError};
+use svod_kernel::session::CurrentUser;
 
 /// Управление доступом — действие владельца/админа (не модерация). Гость → 401.
 /// Возвращает объект (для дальнейшей логики), если разрешено.
@@ -26,7 +26,7 @@ async fn require_owner_or_admin(
         return Err(AppError::Unauthorized);
     }
     let obj = cx.objects.get(id).await?.ok_or(AppError::NotFound)?;
-    if user.can(airegistry_kernel::authz::caps::ADMIN) || access::owns(&obj, user, &cx.schema) {
+    if user.can(svod_kernel::authz::caps::ADMIN) || access::owns(&obj, user, &cx.schema) {
         Ok(obj)
     } else {
         Err(AppError::Forbidden)
@@ -37,7 +37,7 @@ async fn require_owner_or_admin(
 /// записи — тоже.
 async fn to_entry(cx: &CatalogCtx, g: ObjectAccessGrant) -> AccessEntry {
     AccessEntry {
-        name: airegistry_kernel::directory::name_of(&cx.platform, &g.username).await,
+        name: svod_kernel::directory::name_of(&cx.platform, &g.username).await,
         username: g.username,
         granted_by: g.granted_by,
         granted_at: g.granted_at,
@@ -82,7 +82,7 @@ pub async fn grant_access(
     require_owner_or_admin(&cx, id, &user).await?;
     let username = req.username.trim().to_string();
     // Цель должна существовать: встроенные аккаунты ИЛИ локальные пользователи из БД.
-    let known = airegistry_kernel::directory::contains(&cx.platform, &username).await;
+    let known = svod_kernel::directory::contains(&cx.platform, &username).await;
     if !known {
         return Err(AppError::BadRequest(
             "Пользователь не найден в справочнике".into(),

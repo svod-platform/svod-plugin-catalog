@@ -2,8 +2,8 @@
 //! оболочки продукта: он же наполняет ими пустое хранилище при старте
 //! (`Plugin::provide_ports`).
 use crate::store::*;
-use airegistry_kernel::domain::models::Translations;
 use chrono::NaiveDate;
+use svod_kernel::domain::models::Translations;
 use uuid::Uuid;
 
 /// Продуктовые поля демо-версии: `json!({...})` → карта для `CardVersion::data`

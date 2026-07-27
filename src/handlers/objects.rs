@@ -14,9 +14,9 @@ use crate::dto::{CreateObjectRequest, ListQuery, ObjectSummary, UpdateObjectRequ
 use crate::store::{
     CardVersion, ObjectType, OperationalStatus, RegistryObject, VersionStatus, Visibility,
 };
-use airegistry_kernel::domain::models::{self};
-use airegistry_kernel::error::{ApiResult, AppError};
-use airegistry_kernel::session::CurrentUser;
+use svod_kernel::domain::models::{self};
+use svod_kernel::error::{ApiResult, AppError};
+use svod_kernel::session::CurrentUser;
 
 #[utoipa::path(
     get, path = "/api/v1/objects", tag = "objects",
@@ -33,7 +33,7 @@ pub async fn list_objects(
     // Архивные объекты скрыты из каталога; показываем их только администратору,
     // и только когда он явно запросил (админ-раздел «Объекты»).
     let show_archived =
-        q.include_archived == Some(true) && user.can(airegistry_kernel::authz::caps::ADMIN);
+        q.include_archived == Some(true) && user.can(svod_kernel::authz::caps::ADMIN);
     let items = all
         .iter()
         .filter(|o| show_archived || o.archived_at.is_none())
@@ -166,9 +166,9 @@ pub async fn create_object(
     };
     push_audit(&mut obj, "Создание объекта".into(), &user, None);
     cx.objects.insert(obj.clone()).await?;
-    airegistry_kernel::events::publish(
+    svod_kernel::events::publish(
         &cx.platform,
-        airegistry_kernel::events::Event::broadcast(
+        svod_kernel::events::Event::broadcast(
             "object.created",
             obj.id,
             obj.code.clone(),
@@ -214,7 +214,7 @@ pub async fn update_object(
     if !user.can(crate::caps::CREATE) {
         return Err(AppError::Forbidden);
     }
-    if req.operational_status.is_some() && !user.can(airegistry_kernel::authz::caps::ADMIN) {
+    if req.operational_status.is_some() && !user.can(svod_kernel::authz::caps::ADMIN) {
         return Err(AppError::Forbidden);
     }
     let granted = super::delegated_users(&cx, id).await;
@@ -287,7 +287,7 @@ pub async fn archive_object(
     CurrentUser(user): CurrentUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<RegistryObject>> {
-    if !user.can(airegistry_kernel::authz::caps::ADMIN) {
+    if !user.can(svod_kernel::authz::caps::ADMIN) {
         return Err(AppError::Forbidden);
     }
     let now = today();
@@ -312,7 +312,7 @@ pub async fn unarchive_object(
     CurrentUser(user): CurrentUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<RegistryObject>> {
-    if !user.can(airegistry_kernel::authz::caps::ADMIN) {
+    if !user.can(svod_kernel::authz::caps::ADMIN) {
         return Err(AppError::Forbidden);
     }
     mutate(&cx, id, |obj| {
@@ -336,7 +336,7 @@ pub async fn delete_object(
     CurrentUser(user): CurrentUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
-    if !user.can(airegistry_kernel::authz::caps::ADMIN) {
+    if !user.can(svod_kernel::authz::caps::ADMIN) {
         return Err(AppError::Forbidden);
     }
     if cx.objects.delete_object(id).await? {

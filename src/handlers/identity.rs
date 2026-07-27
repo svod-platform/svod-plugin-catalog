@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, HashSet};
 use axum::{Json, extract::State};
 use serde::{Deserialize, Serialize};
 
-use airegistry_kernel::error::{ApiResult, AppError};
-use airegistry_kernel::session::CurrentUser;
+use svod_kernel::error::{ApiResult, AppError};
+use svod_kernel::session::CurrentUser;
 
 /// Идентичность (логин-автор) и число объектов, где он автор хотя бы одной версии.
 #[derive(Serialize, utoipa::ToSchema)]
@@ -30,7 +30,7 @@ pub async fn list_identities(
     State(cx): State<CatalogCtx>,
     CurrentUser(user): CurrentUser,
 ) -> ApiResult<Json<Vec<IdentitySummary>>> {
-    if !user.can(airegistry_kernel::authz::caps::ADMIN) {
+    if !user.can(svod_kernel::authz::caps::ADMIN) {
         return Err(AppError::Forbidden);
     }
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
@@ -77,7 +77,7 @@ pub async fn reassign_identity(
     CurrentUser(user): CurrentUser,
     Json(req): Json<ReassignReq>,
 ) -> ApiResult<Json<ReassignResult>> {
-    if !user.can(airegistry_kernel::authz::caps::ADMIN) {
+    if !user.can(svod_kernel::authz::caps::ADMIN) {
         return Err(AppError::Forbidden);
     }
     let from = req.from.trim();

@@ -9,15 +9,15 @@ pub mod objects;
 pub mod versions;
 
 use crate::CatalogCtx;
-use airegistry_kernel::domain::schema::ObjectSchema;
 use chrono::{Local, NaiveDate};
+use svod_kernel::domain::schema::ObjectSchema;
 use uuid::Uuid;
 
 use crate::access as acl;
 
 use crate::store::{AuditEvent, CardVersion, RegistryObject};
-use airegistry_kernel::domain::access::AuthUser;
-use airegistry_kernel::error::{ApiResult, AppError};
+use svod_kernel::domain::access::AuthUser;
+use svod_kernel::error::{ApiResult, AppError};
 
 pub(crate) fn today() -> NaiveDate {
     Local::now().date_naive()
