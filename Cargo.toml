@@ -11,7 +11,7 @@ edition = "2024"
 # описывает продуктовая схема (kernel::domain::schema), а не этот крейт.
 # Зависит ТОЛЬКО от ядра.
 [dependencies]
-svod-kernel = { git = "https://github.com/hse-smartmlops/svod-kernel", branch = "main", version = "0.1" }
+svod-kernel = { version = ">=0.1, <0.2", registry = "hse-t1-fkn" }
 axum = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
