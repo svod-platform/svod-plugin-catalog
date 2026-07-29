@@ -277,7 +277,12 @@ pub async fn version_action(
         }
         // 3. Побочные эффекты публикации/снятия с публикации на уровне объекта
         let now = today();
-        if action == VersionAction::Publish {
+        // Возврат из архива публикует ту же версию заново, поэтому побочные
+        // эффекты у него те же, что у публикации: прежняя опубликованная уходит
+        // в архив, указатель объекта переносится. Иначе объект остался бы без
+        // опубликованной версии, то есть невидимым, — а действие называется
+        // «Вернуть из архива».
+        if matches!(action, VersionAction::Publish | VersionAction::Restore) {
             if let Some(prev) = obj.current_published_version_id
                 && prev != vid
                 && let Some(pv) = obj.version_mut(prev)
@@ -299,6 +304,13 @@ pub async fn version_action(
             if s.to == VersionStatus::Archived {
                 v.archived_at = Some(now);
             }
+            // Возврат из архива снимает отметку об архивации: иначе версия
+            // числилась бы опубликованной и одновременно заархивированной, а
+            // дата архивации осталась бы от снятия с публикации. Дату первой
+            // публикации не трогаем — она про то, когда карточку выпустили.
+            if action == VersionAction::Restore {
+                v.archived_at = None;
+            }
             v.status = s.to;
         }
         // 5. Аудит + событие (live-updates) с персональной адресацией
@@ -314,23 +326,25 @@ pub async fn version_action(
         let mut authors: Vec<String> = obj.versions.iter().map(|v| v.created_by.clone()).collect();
         authors.sort();
         authors.dedup();
+        // В уведомлении человеку нужно НАЗВАНИЕ: код вроде SVC-2026-002 ничего
+        // не говорит тому, кто не держит реестр в голове. Код оставляем в
+        // скобках — по нему ищут и на него ссылаются в переписке.
+        let title = if obj.name.trim().is_empty() {
+            obj.code.clone()
+        } else {
+            format!("«{}» ({})", obj.name.trim(), obj.code)
+        };
         let (audience_roles, audience_users, message) = match action {
             VersionAction::Submit => (
                 vec!["moderator".to_string(), "admin".to_string()],
                 vec![],
-                format!("Новая версия на проверку: {}", obj.code),
+                format!("Новая версия на проверку: {title}"),
             ),
-            VersionAction::Return => (
-                vec![],
-                authors,
-                format!("{} возвращён на доработку", obj.code),
-            ),
-            VersionAction::Approve => (vec![], authors, format!("{} согласован", obj.code)),
-            VersionAction::Publish => (vec![], authors, format!("{} опубликован", obj.code)),
-            VersionAction::Unpublish => {
-                (vec![], authors, format!("{} снят с публикации", obj.code))
-            }
-            _ => (vec![], vec![], format!("{} — {}", obj.code, s.label)),
+            VersionAction::Return => (vec![], authors, format!("{title} возвращён на доработку")),
+            VersionAction::Approve => (vec![], authors, format!("{title} согласован")),
+            VersionAction::Publish => (vec![], authors, format!("{title} опубликован")),
+            VersionAction::Unpublish => (vec![], authors, format!("{title} снят с публикации")),
+            _ => (vec![], vec![], format!("{title} — {}", s.label)),
         };
         let ev = svod_kernel::events::Event {
             kind: "version.status".into(),

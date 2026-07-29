@@ -16,6 +16,7 @@ pub enum VersionAction {
     Publish,
     Unpublish,
     Archive,
+    Restore,
 }
 
 pub struct ActionSpec {
@@ -96,6 +97,18 @@ pub fn spec(action: VersionAction) -> ActionSpec {
             requires_note: false,
             requires_validation: false,
         },
+        // Обратный ход для «Снять с публикации». Без него архив был дверью без
+        // ручки с той стороны: снятая по ошибке версия возвращалась только
+        // правкой в базе — а «Снять с публикации» стоит рядом с обычными
+        // действиями и звучит обратимо.
+        VersionAction::Restore => ActionSpec {
+            label: "Вернуть из архива",
+            from: &[Archived],
+            to: Published,
+            caps: &[svod_kernel::authz::caps::ADMIN],
+            requires_note: false,
+            requires_validation: false,
+        },
     }
 }
 
@@ -117,6 +130,7 @@ pub fn available_actions(status: VersionStatus, user: &AuthUser) -> Vec<VersionA
         Publish,
         Unpublish,
         Archive,
+        Restore,
     ]
     .into_iter()
     .filter(|a| {

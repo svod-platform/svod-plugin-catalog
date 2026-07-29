@@ -257,7 +257,33 @@ pub async fn update_object(
             }
         }
         if let Some(v) = req.visibility {
+            let from = obj.visibility;
             obj.visibility = v;
+            // Видимость объекта сама по себе доступа НЕ даёт: он считается по
+            // опубликованной версии (`access::has_published_access`). Пока
+            // менялось только поле объекта, администратор ставил «Для всех», у
+            // остальных не менялось ничего, и никакого сообщения об этом не было.
+            // Меняем то, что действительно решает.
+            let mut touched = Vec::new();
+            for ver in obj.versions.iter_mut() {
+                if ver.status == VersionStatus::Published && ver.visibility != v {
+                    ver.visibility = v;
+                    touched.push(ver.version_label.clone());
+                }
+            }
+            if from != v || !touched.is_empty() {
+                let detail = if touched.is_empty() {
+                    format!("{} → {}", from.label(), v.label())
+                } else {
+                    format!(
+                        "{} → {}; опубликованные версии: {}",
+                        from.label(),
+                        v.label(),
+                        touched.join(", ")
+                    )
+                };
+                push_audit(obj, "Изменение видимости".into(), &user, Some(detail));
+            }
         }
         if let Some(v) = req.operational_status {
             let from = obj.operational_status;

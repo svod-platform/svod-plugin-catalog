@@ -65,6 +65,19 @@ pub enum Visibility {
     AuthorAdminOnly,
 }
 
+impl Visibility {
+    /// Человекочитаемая подпись (для аудита), в одном ряду с остальными
+    /// перечислениями. Аудит пока RU-only — см. docs/roadmap.md.
+    pub fn label(self) -> &'static str {
+        match self {
+            Visibility::Public => "Для всех",
+            Visibility::Authenticated => "Для авторизованных",
+            Visibility::InternalRestricted => "Ограниченный доступ",
+            Visibility::AuthorAdminOnly => "Автор и администраторы",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ArtifactType {
