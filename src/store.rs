@@ -278,6 +278,14 @@ pub fn version_translatable_pairs(
                 // Поле не задано — «пусто» (иначе Null дал бы строку "null",
                 // и незаполненное поле требовало бы перевода).
                 serde_json::Value::Null => String::new(),
+                // Список — в том же виде, в каком его правят: значения через
+                // запятую. Через `to_string()` пустой список давал бы "[]" —
+                // непустую строку, и незаполненное поле требовало бы перевода.
+                serde_json::Value::Array(a) => a
+                    .iter()
+                    .filter_map(|x| x.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
                 other => other.to_string(),
             };
             (name, val)
