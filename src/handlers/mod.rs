@@ -6,6 +6,7 @@ pub mod identity;
 pub mod moderation;
 pub mod notes;
 pub mod objects;
+pub mod requests;
 pub mod versions;
 
 use crate::CatalogCtx;

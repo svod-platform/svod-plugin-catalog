@@ -15,6 +15,7 @@ use utoipa::OpenApi;
         (name = "notes", description = "Замечания и результаты проверки"),
         (name = "audit", description = "Журнал событий"),
         (name = "access", description = "Персональный доступ к объекту (делегирование)"),
+        (name = "requests", description = "Запросы на изменение карточки"),
     ),
     paths(
         crate::handlers::objects::list_objects,
@@ -41,6 +42,10 @@ use utoipa::OpenApi;
         crate::handlers::access::revoke_access,
         crate::handlers::identity::list_identities,
         crate::handlers::identity::reassign_identity,
+        crate::handlers::requests::create_request,
+        crate::handlers::requests::list_requests,
+        crate::handlers::requests::queue,
+        crate::handlers::requests::decide,
     ),
     components(schemas(
         // Роль — тип ядра, но в спеку её приносит тот, чья схема на неё
@@ -58,6 +63,11 @@ use utoipa::OpenApi;
         crate::store::ArtifactType,
         crate::store::ArtifactState,
         crate::store::NoteState,
+        crate::store::ChangeRequest,
+        crate::store::ChangeRequestKind,
+        crate::store::ChangeRequestStatus,
+        crate::handlers::requests::CreateRequestBody,
+        crate::handlers::requests::DecisionBody,
         crate::dto::ObjectSummary,
         crate::dto::ModerationItem,
         crate::dto::CreateObjectRequest,

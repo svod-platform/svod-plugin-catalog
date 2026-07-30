@@ -241,6 +241,105 @@ pub trait ObjectRepo: Send + Sync {
 
 /// Суб-порт: персональный доступ к объекту + миграция идентичности (эти операции
 /// затрагивают версии/замечания/аудит/доступ, поэтому в одном порту).
+/// Что именно просят изменить. Опубликованная версия неизменна, артефакты и
+/// видимость правит не всякий — до сих пор человеку оставалось написать
+/// администратору, и след этого нигде не оставался.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeRequestKind {
+    /// Правка полей опубликованной версии (по итогу — новая версия).
+    Version,
+    /// Добавить/заменить/снять артефакт.
+    Artifact,
+    /// Сменить видимость карточки.
+    Visibility,
+    /// Сменить состояние версии (например, вернуть из архива).
+    State,
+}
+
+impl ChangeRequestKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            ChangeRequestKind::Version => "Правка версии",
+            ChangeRequestKind::Artifact => "Артефакты",
+            ChangeRequestKind::Visibility => "Видимость",
+            ChangeRequestKind::State => "Состояние версии",
+        }
+    }
+}
+
+/// Состояние запроса. `Applied` отдельно от `Approved`: одобрить и применить —
+/// разные события, и по одному «одобрено» нельзя понять, довели ли дело.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChangeRequestStatus {
+    Open,
+    Approved,
+    Rejected,
+    Applied,
+}
+
+impl ChangeRequestStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            ChangeRequestStatus::Open => "Открыт",
+            ChangeRequestStatus::Approved => "Одобрен",
+            ChangeRequestStatus::Rejected => "Отклонён",
+            ChangeRequestStatus::Applied => "Применён",
+        }
+    }
+}
+
+/// Запрос на изменение карточки.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeRequest {
+    pub id: Uuid,
+    pub object_id: Uuid,
+    /// Версия, к которой относится запрос (у видимости объекта её нет).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version_id: Option<Uuid>,
+    pub kind: ChangeRequestKind,
+    /// Подробности просьбы: состав зависит от вида. Схема продукта их не
+    /// описывает — модератор читает их глазами, а применяет штатным действием.
+    #[schema(value_type = Object)]
+    pub payload: serde_json::Map<String, serde_json::Value>,
+    /// Обоснование: без него модератор не может решить, а заявитель — вспомнить.
+    pub reason: String,
+    pub status: ChangeRequestStatus,
+    pub requested_by: String,
+    pub requested_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decided_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decided_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision_note: Option<String>,
+}
+
+/// Хранение запросов на изменение — отдельный порт, а не часть агрегата объекта:
+/// очередь модератора читает их по статусу через все объекты, и складывать их в
+/// карточку означало бы вычитывать реестр целиком на каждый показ очереди.
+#[async_trait]
+pub trait ChangeRequestRepo: Send + Sync {
+    /// Создать запрос.
+    async fn create_request(&self, req: ChangeRequest) -> ApiResult<ChangeRequest>;
+    /// Запросы по объекту (свежие сначала).
+    async fn list_requests(&self, object_id: Uuid) -> ApiResult<Vec<ChangeRequest>>;
+    /// Открытые запросы по всем объектам — очередь модератора (свежие сначала).
+    async fn open_requests(&self) -> ApiResult<Vec<ChangeRequest>>;
+    /// Запрос по идентификатору.
+    async fn get_request(&self, id: Uuid) -> ApiResult<Option<ChangeRequest>>;
+    /// Решение по запросу. `None` — запроса нет.
+    async fn decide_request(
+        &self,
+        id: Uuid,
+        status: ChangeRequestStatus,
+        decided_by: &str,
+        note: Option<&str>,
+    ) -> ApiResult<Option<ChangeRequest>>;
+}
+
 #[async_trait]
 pub trait AccessRepo: Send + Sync {
     /// Гранты персонального доступа объекта (свежие сначала).
@@ -401,3 +500,4 @@ impl RegistryObject {
 svod_kernel::port!(dyn ObjectRepo, "ObjectRepo");
 
 svod_kernel::port!(dyn AccessRepo, "AccessRepo");
+svod_kernel::port!(dyn ChangeRequestRepo, "ChangeRequestRepo");

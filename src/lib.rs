@@ -46,6 +46,10 @@ use crate::store::{AccessRepo, ObjectRepo};
 pub struct CatalogCtx {
     pub objects: Arc<dyn ObjectRepo>,
     pub grants: Arc<dyn AccessRepo>,
+    /// Запросы на изменение — отдельный порт: очередь модератора читает их по
+    /// статусу через все объекты, и держать их в агрегате карточки означало бы
+    /// вычитывать реестр целиком на каждый показ очереди.
+    pub requests: Arc<dyn crate::store::ChangeRequestRepo>,
     /// Состояние приложения: каталог обращается к швам платформы (справочник
     /// людей) — они службы реестра, а не глобальные провайдеры.
     pub platform: AppState,
@@ -61,6 +65,7 @@ impl FromRef<AppState> for CatalogCtx {
         CatalogCtx {
             objects: p.require::<dyn ObjectRepo>(),
             grants: p.require::<dyn AccessRepo>(),
+            requests: p.require::<dyn crate::store::ChangeRequestRepo>(),
             schema: p.require::<ObjectSchema>(),
             platform: p.clone(),
         }
@@ -121,7 +126,9 @@ impl Plugin for CatalogPlugin {
     }
 
     fn routes(&self) -> axum::Router<AppState> {
-        use handlers::{access, artifacts, identity, moderation, notes, objects, versions};
+        use handlers::{
+            access, artifacts, identity, moderation, notes, objects, requests, versions,
+        };
         axum::Router::new()
             .route(
                 "/objects",
@@ -176,6 +183,12 @@ impl Plugin for CatalogPlugin {
                 post(notes::resolve_note),
             )
             .route("/moderation", get(moderation::moderation_queue))
+            .route(
+                "/objects/{id}/requests",
+                get(requests::list_requests).post(requests::create_request),
+            )
+            .route("/requests", get(requests::queue))
+            .route("/requests/{request_id}/decision", post(requests::decide))
             // Переназначение авторства карточек: операция НАД ОБЪЕКТАМИ каталога,
             // поэтому живёт здесь, а не в плагине аутентификации (сцепку прятал
             // общий агрегат хранилища).

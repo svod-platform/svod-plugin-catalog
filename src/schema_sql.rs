@@ -11,7 +11,8 @@
 use svod_kernel::migrations::Migration;
 
 /// Каталог объектов: карточки, версии, артефакты, замечания, аудит, доступы.
-pub const MIGRATIONS: &[Migration] = &[Migration::baseline(
+pub const MIGRATIONS: &[Migration] = &[
+    Migration::baseline(
     "2026-07-26-000000_catalog_tables",
     "registry_objects",
     "CREATE TABLE registry_objects (
@@ -115,4 +116,34 @@ ALTER TABLE ONLY object_access
     ADD CONSTRAINT object_access_pkey PRIMARY KEY (object_id, username);
 ALTER TABLE ONLY object_access
     ADD CONSTRAINT object_access_object_id_fkey FOREIGN KEY (object_id) REFERENCES registry_objects(id) ON DELETE CASCADE;",
-)];
+),
+    // Запросы на изменение. Опубликованная версия неизменна, артефакты и
+    // видимость правит не всякий — до сих пор человеку оставалось написать
+    // администратору в мессенджер, и след этого нигде не оставался. Одна
+    // сущность на все случаи: что просят описывает `kind` + `payload`, решение
+    // принимает модератор, обе стороны видят состояние.
+    Migration::new(
+        "2026-07-29-000000_change_requests",
+        "CREATE TABLE change_requests (
+    id uuid NOT NULL,
+    object_id uuid NOT NULL,
+    version_id uuid,
+    kind text NOT NULL,
+    payload jsonb NOT NULL DEFAULT '{}'::jsonb,
+    reason text NOT NULL,
+    status text NOT NULL,
+    requested_by text NOT NULL,
+    requested_at timestamp with time zone DEFAULT now() NOT NULL,
+    decided_by text,
+    decided_at timestamp with time zone,
+    decision_note text
+);
+ALTER TABLE ONLY change_requests
+    ADD CONSTRAINT change_requests_pkey PRIMARY KEY (id);
+CREATE INDEX idx_change_requests_object ON change_requests USING btree (object_id);
+-- Очередь модератора: выборка по статусу, свежие сверху.
+CREATE INDEX idx_change_requests_open ON change_requests USING btree (status, requested_at DESC);
+ALTER TABLE ONLY change_requests
+    ADD CONSTRAINT change_requests_object_id_fkey FOREIGN KEY (object_id) REFERENCES registry_objects(id) ON DELETE CASCADE;",
+    ),
+];

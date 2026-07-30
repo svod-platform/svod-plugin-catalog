@@ -22,8 +22,8 @@ use svod_kernel::error::ApiResult;
 use svod_kernel::storage::{PgPool, Storage, dec, enc, internal, json_to_trans, trans_to_json};
 
 use crate::store::{
-    AccessRepo, AuditEvent, CardVersion, ObjectAccessGrant, ObjectRepo, RegistryObject, ReviewNote,
-    VersionArtifact,
+    AccessRepo, AuditEvent, CardVersion, ChangeRequest, ChangeRequestRepo, ChangeRequestStatus,
+    ObjectAccessGrant, ObjectRepo, RegistryObject, ReviewNote, VersionArtifact,
 };
 
 diesel::table! {
@@ -111,6 +111,23 @@ object_access (object_id, username) {
     username -> Text,
     granted_by -> Text,
     granted_at -> Timestamptz,
+}
+}
+
+diesel::table! {
+change_requests (id) {
+    id -> Uuid,
+    object_id -> Uuid,
+    version_id -> Nullable<Uuid>,
+    kind -> Text,
+    payload -> Jsonb,
+    reason -> Text,
+    status -> Text,
+    requested_by -> Text,
+    requested_at -> Timestamptz,
+    decided_by -> Nullable<Text>,
+    decided_at -> Nullable<Timestamptz>,
+    decision_note -> Nullable<Text>,
 }
 }
 
@@ -205,6 +222,51 @@ struct AccessRow {
     username: String,
     granted_by: String,
     granted_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Строка запроса на изменение.
+#[derive(Queryable, Selectable, Insertable)]
+#[diesel(table_name = change_requests, check_for_backend(diesel::pg::Pg))]
+struct ReqRow {
+    id: Uuid,
+    object_id: Uuid,
+    version_id: Option<Uuid>,
+    kind: String,
+    payload: serde_json::Value,
+    reason: String,
+    status: String,
+    requested_by: String,
+    requested_at: chrono::DateTime<chrono::Utc>,
+    decided_by: Option<String>,
+    decided_at: Option<chrono::DateTime<chrono::Utc>>,
+    decision_note: Option<String>,
+}
+
+/// Дата-время запроса в том же виде, в каком его показывают остальные списки.
+fn stamp(t: chrono::DateTime<chrono::Utc>) -> String {
+    t.format("%d.%m.%Y %H:%M").to_string()
+}
+
+fn to_request(r: ReqRow) -> ApiResult<ChangeRequest> {
+    Ok(ChangeRequest {
+        id: r.id,
+        object_id: r.object_id,
+        version_id: r.version_id,
+        kind: dec(&r.kind)?,
+        payload: match r.payload {
+            serde_json::Value::Object(m) => m,
+            // Не объект — считаем пустым: подробности просьбы не настолько
+            // важны, чтобы из-за них не показать сам запрос модератору.
+            _ => serde_json::Map::new(),
+        },
+        reason: r.reason,
+        status: dec(&r.status)?,
+        requested_by: r.requested_by,
+        requested_at: stamp(r.requested_at),
+        decided_by: r.decided_by,
+        decided_at: r.decided_at.map(stamp),
+        decision_note: r.decision_note,
+    })
 }
 
 // ── domain -> rows ───────────────────────────────────────────────────────────
@@ -688,6 +750,88 @@ impl ObjectRepo for PgCatalog {
 }
 
 #[async_trait]
+impl ChangeRequestRepo for PgCatalog {
+    async fn create_request(&self, req: ChangeRequest) -> ApiResult<ChangeRequest> {
+        let mut conn = self.pool.get().await.map_err(internal)?;
+        let row: ReqRow = diesel::insert_into(change_requests::table)
+            .values((
+                change_requests::id.eq(req.id),
+                change_requests::object_id.eq(req.object_id),
+                change_requests::version_id.eq(req.version_id),
+                change_requests::kind.eq(enc(&req.kind)),
+                change_requests::payload.eq(serde_json::Value::Object(req.payload.clone())),
+                change_requests::reason.eq(&req.reason),
+                change_requests::status.eq(enc(&req.status)),
+                change_requests::requested_by.eq(&req.requested_by),
+            ))
+            .returning(ReqRow::as_select())
+            .get_result(&mut *conn)
+            .await
+            .map_err(internal)?;
+        to_request(row)
+    }
+
+    async fn list_requests(&self, object_id: Uuid) -> ApiResult<Vec<ChangeRequest>> {
+        let mut conn = self.pool.get().await.map_err(internal)?;
+        let rows: Vec<ReqRow> = change_requests::table
+            .filter(change_requests::object_id.eq(object_id))
+            .select(ReqRow::as_select())
+            .order(change_requests::requested_at.desc())
+            .load(&mut *conn)
+            .await
+            .map_err(internal)?;
+        rows.into_iter().map(to_request).collect()
+    }
+
+    async fn open_requests(&self) -> ApiResult<Vec<ChangeRequest>> {
+        let mut conn = self.pool.get().await.map_err(internal)?;
+        let rows: Vec<ReqRow> = change_requests::table
+            .filter(change_requests::status.eq(enc(&ChangeRequestStatus::Open)))
+            .select(ReqRow::as_select())
+            .order(change_requests::requested_at.desc())
+            .load(&mut *conn)
+            .await
+            .map_err(internal)?;
+        rows.into_iter().map(to_request).collect()
+    }
+
+    async fn get_request(&self, id: Uuid) -> ApiResult<Option<ChangeRequest>> {
+        let mut conn = self.pool.get().await.map_err(internal)?;
+        let row: Option<ReqRow> = change_requests::table
+            .find(id)
+            .select(ReqRow::as_select())
+            .first(&mut *conn)
+            .await
+            .optional()
+            .map_err(internal)?;
+        row.map(to_request).transpose()
+    }
+
+    async fn decide_request(
+        &self,
+        id: Uuid,
+        status: ChangeRequestStatus,
+        decided_by: &str,
+        note: Option<&str>,
+    ) -> ApiResult<Option<ChangeRequest>> {
+        let mut conn = self.pool.get().await.map_err(internal)?;
+        let row: Option<ReqRow> = diesel::update(change_requests::table.find(id))
+            .set((
+                change_requests::status.eq(enc(&status)),
+                change_requests::decided_by.eq(Some(decided_by)),
+                change_requests::decided_at.eq(Some(chrono::Utc::now())),
+                change_requests::decision_note.eq(note),
+            ))
+            .returning(ReqRow::as_select())
+            .get_result(&mut *conn)
+            .await
+            .optional()
+            .map_err(internal)?;
+        row.map(to_request).transpose()
+    }
+}
+
+#[async_trait]
 impl AccessRepo for PgCatalog {
     async fn list_object_access(&self, object_id: Uuid) -> ApiResult<Vec<ObjectAccessGrant>> {
         let mut conn = self.pool.get().await.map_err(internal)?;
@@ -792,6 +936,9 @@ impl AccessRepo for PgCatalog {
 pub struct MemCatalog {
     objects: RwLock<Vec<RegistryObject>>,
     access: RwLock<Vec<(Uuid, ObjectAccessGrant)>>,
+    /// Запросы на изменение. Порядок вставки — как в базе; выдача
+    /// переворачивается, чтобы «свежие сначала» совпадало с SQL.
+    requests: RwLock<Vec<ChangeRequest>>,
 }
 
 #[async_trait]
@@ -839,6 +986,68 @@ impl ObjectRepo for MemCatalog {
         let before = g.len();
         g.retain(|o| o.id != id);
         Ok(g.len() != before)
+    }
+}
+
+#[async_trait]
+impl ChangeRequestRepo for MemCatalog {
+    async fn create_request(&self, req: ChangeRequest) -> ApiResult<ChangeRequest> {
+        self.requests.write().unwrap().push(req.clone());
+        Ok(req)
+    }
+
+    async fn list_requests(&self, object_id: Uuid) -> ApiResult<Vec<ChangeRequest>> {
+        Ok(self
+            .requests
+            .read()
+            .unwrap()
+            .iter()
+            .rev()
+            .filter(|r| r.object_id == object_id)
+            .cloned()
+            .collect())
+    }
+
+    async fn open_requests(&self) -> ApiResult<Vec<ChangeRequest>> {
+        Ok(self
+            .requests
+            .read()
+            .unwrap()
+            .iter()
+            .rev()
+            .filter(|r| r.status == ChangeRequestStatus::Open)
+            .cloned()
+            .collect())
+    }
+
+    async fn get_request(&self, id: Uuid) -> ApiResult<Option<ChangeRequest>> {
+        Ok(self
+            .requests
+            .read()
+            .unwrap()
+            .iter()
+            .find(|r| r.id == id)
+            .cloned())
+    }
+
+    async fn decide_request(
+        &self,
+        id: Uuid,
+        status: ChangeRequestStatus,
+        decided_by: &str,
+        note: Option<&str>,
+    ) -> ApiResult<Option<ChangeRequest>> {
+        let mut g = self.requests.write().unwrap();
+        let Some(r) = g.iter_mut().find(|r| r.id == id) else {
+            return Ok(None);
+        };
+        r.status = status;
+        r.decided_by = Some(decided_by.to_string());
+        // Формат тот же, что у Postgres-реализации: иначе conformance-набор
+        // ловил бы расхождение там, где его нет по смыслу.
+        r.decided_at = Some(chrono::Utc::now().format("%d.%m.%Y %H:%M").to_string());
+        r.decision_note = note.map(str::to_string);
+        Ok(Some(r.clone()))
     }
 }
 
@@ -950,6 +1159,7 @@ pub async fn provide(
                 }
             }
             platform.provide::<dyn ObjectRepo>(s.clone());
+            platform.provide::<dyn ChangeRequestRepo>(s.clone());
             platform.provide::<dyn AccessRepo>(s);
         }
         Storage::Memory { seed_demo } => {
@@ -958,6 +1168,7 @@ pub async fn provide(
                 *s.objects.write().unwrap() = crate::seed::seed();
             }
             platform.provide::<dyn ObjectRepo>(s.clone());
+            platform.provide::<dyn ChangeRequestRepo>(s.clone());
             platform.provide::<dyn AccessRepo>(s);
         }
     }
