@@ -132,7 +132,9 @@ change_requests (id) {
 }
 
 // ── Строки таблиц ────────────────────────────────────────────────────────────
-#[derive(Queryable, Selectable, Insertable)]
+// AsChangeset нужен для обновления по конфликту: карточка обновляется, а не
+// удаляется и вставляется заново (см. write_aggregate).
+#[derive(Queryable, Selectable, Insertable, AsChangeset)]
 #[diesel(table_name = registry_objects, check_for_backend(diesel::pg::Pg))]
 struct ObjRow {
     id: Uuid,
@@ -511,13 +513,50 @@ impl PgCatalog {
         // diesel-async 0.9: transaction принимает нативное async-замыкание (AsyncFnOnce).
         (*conn)
             .transaction::<(), diesel::result::Error, _>(async move |conn| {
+                // Карточка ОБНОВЛЯЕТСЯ, а не удаляется и создаётся заново.
+                //
+                // Раньше здесь стояло `delete` строки объекта — и всё, что
+                // ссылается на неё с `ON DELETE CASCADE`, сносилось при каждом
+                // сохранении. Запрос на изменение исчезал через миллисекунды
+                // после создания: обработчик пишет событие в историю, это
+                // сохранение карточки, каскад сносит запрос. Персональные
+                // доступы (`object_access`) теряли строки ровно так же — просто
+                // этого никто не связывал с правкой карточки.
+                //
+                // Дочерние строки версий/артефактов/замечаний/истории по-прежнему
+                // переписываются целиком: они и есть содержимое агрегата.
                 if replace {
-                    diesel::delete(registry_objects::table.find(oid))
+                    diesel::delete(audit_events::table.filter(audit_events::object_id.eq(oid)))
+                        .execute(conn)
+                        .await?;
+                    let vids: Vec<Uuid> = card_versions::table
+                        .filter(card_versions::object_id.eq(oid))
+                        .select(card_versions::id)
+                        .load(conn)
+                        .await?;
+                    if !vids.is_empty() {
+                        diesel::delete(
+                            version_notes::table
+                                .filter(version_notes::version_id.eq_any(vids.clone())),
+                        )
+                        .execute(conn)
+                        .await?;
+                        diesel::delete(
+                            version_artifacts::table
+                                .filter(version_artifacts::version_id.eq_any(vids)),
+                        )
+                        .execute(conn)
+                        .await?;
+                    }
+                    diesel::delete(card_versions::table.filter(card_versions::object_id.eq(oid)))
                         .execute(conn)
                         .await?;
                 }
                 diesel::insert_into(registry_objects::table)
                     .values(&o)
+                    .on_conflict(registry_objects::id)
+                    .do_update()
+                    .set(&o)
                     .execute(conn)
                     .await?;
                 if !vers.is_empty() {
