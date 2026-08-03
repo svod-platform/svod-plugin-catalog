@@ -97,6 +97,19 @@ pub struct ModerationItem {
     pub version: CardVersion,
 }
 
+/// Карточка, где ссылочное поле заполнено не кодом реестра.
+///
+/// Это не ошибка сама по себе: внешнюю модель карточкой заводить незачем. Но
+/// отличить «внешняя зависимость» от «код с опечаткой» машина не может —
+/// поэтому список показывается человеку, а не чинится автоматически.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AttentionItem {
+    pub object: ObjectSummary,
+    /// Значения, для которых карточки в реестре нет: «поле: значение».
+    pub values: Vec<String>,
+}
+
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateObjectRequest {

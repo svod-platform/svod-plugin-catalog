@@ -183,6 +183,7 @@ impl Plugin for CatalogPlugin {
                 post(notes::resolve_note),
             )
             .route("/moderation", get(moderation::moderation_queue))
+            .route("/attention", get(moderation::attention))
             .route(
                 "/objects/{id}/requests",
                 get(requests::list_requests).post(requests::create_request),

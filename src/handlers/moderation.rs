@@ -60,3 +60,60 @@ pub async fn get_audit(
     }
     Ok(Json(obj.audit))
 }
+
+#[utoipa::path(
+    get, path = "/api/v1/attention", tag = "moderation",
+    description = "Карточки, где ссылочные поля заполнены не кодами реестра (модератор/администратор).",
+    responses((status = 200, body = Vec<crate::dto::AttentionItem>), (status = 401))
+)]
+pub async fn attention(
+    State(cx): State<CatalogCtx>,
+    CurrentUser(user): CurrentUser,
+) -> ApiResult<Json<Vec<crate::dto::AttentionItem>>> {
+    // Пустой список, а не отказ — как и очередь проверки.
+    if !user.can(crate::caps::MODERATE) {
+        return Ok(Json(vec![]));
+    }
+    let all = cx.objects.list().await?;
+    // Коды существующих карточек: по ним отличаем ссылку от свободного текста.
+    let codes: std::collections::HashSet<String> =
+        all.iter().map(|o| o.code.trim().to_string()).collect();
+    // Поля, значения которых ДОЛЖНЫ быть кодами карточек. Список объявляет
+    // схема продукта, а не каталог: у другого продукта такие поля свои.
+    let ref_fields: Vec<&str> = cx
+        .schema
+        .fields
+        .iter()
+        .filter(|f| f.refs_objects)
+        .map(|f| f.name)
+        .collect();
+
+    let mut items = Vec::new();
+    for o in &all {
+        if o.archived_at.is_some() || !access::object_visible(o, &user, &cx.schema) {
+            continue;
+        }
+        // Смотрим действующую версию: карточка показывает её, о ней и вопрос.
+        let Some(v) = o.published_version().or_else(|| o.versions.last()) else {
+            continue;
+        };
+        let mut unknown = Vec::new();
+        for f in &ref_fields {
+            if let Some(a) = v.get_field(f).as_array() {
+                for x in a.iter().filter_map(|x| x.as_str()) {
+                    let x = x.trim();
+                    if !x.is_empty() && !codes.contains(x) {
+                        unknown.push(format!("{}: {}", cx.schema.label_of(f), x));
+                    }
+                }
+            }
+        }
+        if !unknown.is_empty() {
+            items.push(crate::dto::AttentionItem {
+                object: crate::dto::ObjectSummary::of(o, &cx.schema),
+                values: unknown,
+            });
+        }
+    }
+    Ok(Json(items))
+}

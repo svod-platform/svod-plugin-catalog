@@ -64,6 +64,7 @@ pub(crate) fn push_audit(
     obj.audit.insert(
         0,
         AuditEvent {
+            actor_name: None,
             id: Uuid::new_v4(),
             action,
             actor_id: user.sub.clone(),
@@ -112,6 +113,31 @@ pub(crate) fn next_label(versions: &[CardVersion], major: bool) -> String {
 }
 
 /// Карточка с учётом видимости и владельца (фильтрация версий и артефактов).
+/// Подставить ФИО по логинам: автор версии и актор в истории.
+///
+/// Хранится логин — он устойчив, а ФИО меняется (замужество, правка в MDM), и
+/// переписывать из-за этого историю нельзя. Поэтому имя РАЗРЕШАЕТСЯ при показе:
+/// один запрос к справочнику людей на объект, дальше сопоставление в памяти.
+/// Кого справочник не знает (уволился, чужая система) — остаётся логин.
+pub(crate) async fn resolve_names(obj: &mut RegistryObject, platform: &svod_kernel::AppState) {
+    let Some(dir) = platform.get::<dyn svod_kernel::directory::Directory>() else {
+        return;
+    };
+    let by_login: std::collections::HashMap<String, String> = dir
+        .entries()
+        .await
+        .into_iter()
+        .filter(|e| !e.name.trim().is_empty())
+        .map(|e| (e.username, e.name))
+        .collect();
+    for v in obj.versions.iter_mut() {
+        v.created_by_name = by_login.get(&v.created_by).cloned();
+    }
+    for a in obj.audit.iter_mut() {
+        a.actor_name = by_login.get(&a.actor_id).cloned();
+    }
+}
+
 pub(crate) fn view_for_user(
     obj: &RegistryObject,
     user: &AuthUser,

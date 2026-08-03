@@ -45,6 +45,7 @@ fn art(t: ArtifactType, title: &str, url: &str, vis: Visibility) -> VersionArtif
 
 fn ev(action: &str, actor: &str, role: &str, when: &str) -> AuditEvent {
     AuditEvent {
+        actor_name: None,
         id: Uuid::new_v4(),
         action: action.into(),
         actor_id: actor.into(),
@@ -91,6 +92,7 @@ pub fn seed() -> Vec<RegistryObject> {
         archived_at: None,
         versions: vec![
             CardVersion {
+                created_by_name: None,
                 id: svc14_v1,
                 version_label: "1.0".into(),
                 status: VersionStatus::Archived,
@@ -114,6 +116,7 @@ pub fn seed() -> Vec<RegistryObject> {
                 })),
             },
             CardVersion {
+                created_by_name: None,
                 id: svc14_v2,
                 version_label: "1.1".into(),
                 status: VersionStatus::Published,
@@ -192,6 +195,7 @@ pub fn seed() -> Vec<RegistryObject> {
         updated_at: d(2026, 3, 11),
         archived_at: None,
         versions: vec![CardVersion {
+                created_by_name: None,
                 id: mdl3_v,
                 version_label: "2.3".into(),
                 status: VersionStatus::Published,
@@ -258,6 +262,7 @@ pub fn seed() -> Vec<RegistryObject> {
         updated_at: d(2026, 5, 28),
         archived_at: None,
         versions: vec![CardVersion {
+                created_by_name: None,
                 id: svc27_v,
                 version_label: "0.9".into(),
                 status: VersionStatus::InReview,
@@ -309,6 +314,7 @@ pub fn seed() -> Vec<RegistryObject> {
         updated_at: d(2026, 4, 9),
         archived_at: None,
         versions: vec![CardVersion {
+            created_by_name: None,
             id: mdl11_v,
             version_label: "1.2".into(),
             status: VersionStatus::Published,
@@ -368,6 +374,7 @@ pub fn seed() -> Vec<RegistryObject> {
         updated_at: d(2026, 5, 29),
         archived_at: None,
         versions: vec![CardVersion {
+                created_by_name: None,
                 id: svc31_v,
                 version_label: "0.1".into(),
                 status: VersionStatus::Draft,
@@ -412,6 +419,7 @@ pub fn seed() -> Vec<RegistryObject> {
         updated_at: d(2026, 4, 30),
         archived_at: None,
         versions: vec![CardVersion {
+                created_by_name: None,
                 id: mdl44_v,
                 version_label: "1.0".into(),
                 status: VersionStatus::Published,

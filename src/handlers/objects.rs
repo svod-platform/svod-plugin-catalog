@@ -195,7 +195,9 @@ pub async fn get_object(
     if !access::object_visible(&obj, &user, &cx.schema) {
         return Err(AppError::Forbidden);
     }
-    Ok(Json(view_for_user(&obj, &user, &cx.schema)))
+    let mut view = view_for_user(&obj, &user, &cx.schema);
+    super::resolve_names(&mut view, &cx.platform).await;
+    Ok(Json(view))
 }
 
 #[utoipa::path(

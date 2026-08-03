@@ -410,6 +410,7 @@ fn to_note(r: NoteRow) -> ApiResult<ReviewNote> {
 
 fn to_audit(r: AuditRow) -> ApiResult<AuditEvent> {
     Ok(AuditEvent {
+        actor_name: None,
         id: r.id,
         action: r.action,
         actor_id: r.actor_id,

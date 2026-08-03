@@ -139,6 +139,10 @@ pub struct AuditEvent {
     pub id: Uuid,
     pub action: String,
     pub actor_id: String,
+    /// ФИО актора, разрешённое по логину при показе (см. `created_by_name`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub actor_name: Option<String>,
     pub actor_role: String,
     pub occurred_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -163,6 +167,13 @@ pub struct CardVersion {
     #[schema(value_type = Object)]
     pub translations: Translations,
     pub created_by: String,
+    /// ФИО автора, разрешённое по логину при ПОКАЗЕ. В базе не хранится: логин
+    /// — устойчивая личность, а ФИО меняется (замужество, правка в MDM), и
+    /// переписывать из-за этого историю нельзя. Пусто, если справочник людей
+    /// человека не знает.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub created_by_name: Option<String>,
     pub created_at: NaiveDate,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub published_at: Option<NaiveDate>,
@@ -434,6 +445,7 @@ impl Default for CardVersion {
     /// вызывающим), продуктовых полей нет вовсе (`data` пуста).
     fn default() -> Self {
         CardVersion {
+            created_by_name: None,
             id: Uuid::nil(),
             version_label: String::new(),
             status: VersionStatus::Draft,
