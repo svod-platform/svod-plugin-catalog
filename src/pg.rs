@@ -244,9 +244,9 @@ struct ReqRow {
     decision_note: Option<String>,
 }
 
-/// Дата-время запроса в том же виде, в каком его показывают остальные списки.
+/// Момент времени — RFC 3339, показывает его клиент в поясе пользователя.
 fn stamp(t: chrono::DateTime<chrono::Utc>) -> String {
-    t.format("%d.%m.%Y %H:%M").to_string()
+    t.to_rfc3339()
 }
 
 fn to_request(r: ReqRow) -> ApiResult<ChangeRequest> {
@@ -887,7 +887,7 @@ impl AccessRepo for PgCatalog {
             .map(|r| ObjectAccessGrant {
                 username: r.username,
                 granted_by: r.granted_by,
-                granted_at: r.granted_at.format("%d.%m.%Y %H:%M").to_string(),
+                granted_at: r.granted_at.to_rfc3339(),
             })
             .collect())
     }
@@ -1085,7 +1085,7 @@ impl ChangeRequestRepo for MemCatalog {
         r.decided_by = Some(decided_by.to_string());
         // Формат тот же, что у Postgres-реализации: иначе conformance-набор
         // ловил бы расхождение там, где его нет по смыслу.
-        r.decided_at = Some(chrono::Utc::now().format("%d.%m.%Y %H:%M").to_string());
+        r.decided_at = Some(chrono::Utc::now().to_rfc3339());
         r.decision_note = note.map(str::to_string);
         Ok(Some(r.clone()))
     }
@@ -1120,7 +1120,7 @@ impl AccessRepo for MemCatalog {
             ObjectAccessGrant {
                 username: username.to_string(),
                 granted_by: granted_by.to_string(),
-                granted_at: chrono::Local::now().format("%d.%m.%Y %H:%M").to_string(),
+                granted_at: chrono::Utc::now().to_rfc3339(),
             },
         ));
         Ok(())
