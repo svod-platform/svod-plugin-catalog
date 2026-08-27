@@ -356,6 +356,9 @@ pub async fn version_action(
             occurred_at: super::now_str(),
             audience_roles,
             audience_users,
+            // Якорь ядра 0.1.3 («что именно произошло внутри объекта»): у каталога
+            // вложенных сущностей нет, событие и так адресует версию.
+            anchor: None,
         };
         Ok((obj.version(vid).unwrap().clone(), ev))
     })

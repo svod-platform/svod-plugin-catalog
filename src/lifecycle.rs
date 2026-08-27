@@ -243,6 +243,9 @@ mod tests {
     /// Пользователь с ролью в этой модели.
     fn user(role: &str) -> AuthUser {
         AuthUser {
+            // Стабильный идентификатор личности (ядро 0.1.3). В проверке
+            // жизненного цикла важна роль, а не личность, поэтому тот же «u».
+            uid: "u".into(),
             sub: "u".into(),
             name: "Пользователь".into(),
             role: svod_kernel::domain::access::Role::new(role),
