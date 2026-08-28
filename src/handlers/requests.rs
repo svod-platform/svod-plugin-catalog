@@ -128,6 +128,9 @@ pub async fn create_request(
         occurred_at: super::now_str(),
         audience_roles: vec!["moderator".into(), "admin".into()],
         audience_users: vec![],
+        // Якорь ядра 0.1.3 («что именно произошло внутри объекта»): у каталога
+        // вложенных сущностей нет, событие и так адресует версию.
+        anchor: None,
     };
     svod_kernel::events::publish(&cx.platform, ev);
 
@@ -252,6 +255,9 @@ pub async fn decide(
             audience_roles: vec![],
             // Адресно заявителю: он единственный, кто ждёт этого ответа.
             audience_users: vec![decided.requested_by.clone()],
+            // Якорь ядра 0.1.3 («что именно произошло внутри объекта»): у каталога
+            // вложенных сущностей нет, событие и так адресует версию.
+            anchor: None,
         };
         svod_kernel::events::publish(&cx.platform, ev);
     }
