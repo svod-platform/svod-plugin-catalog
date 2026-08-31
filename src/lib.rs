@@ -144,6 +144,10 @@ impl Plugin for CatalogPlugin {
             .route("/objects/{id}/archive", post(objects::archive_object))
             .route("/objects/{id}/unarchive", post(objects::unarchive_object))
             .route("/objects/{id}/audit", get(moderation::get_audit))
+            // Сводка доступов по всему реестру (администрирование). Отдельный
+            // путь, а не расширение объектного: там доступ владельца, здесь —
+            // администратора.
+            .route("/access", get(access::list_all_access))
             .route(
                 "/objects/{id}/access",
                 get(access::list_access).post(access::grant_access),
