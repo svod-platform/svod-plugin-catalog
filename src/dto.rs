@@ -202,6 +202,21 @@ pub struct AccessEntry {
     pub granted_at: String,
 }
 
+/// Персональный доступ вместе с объектом, на который он выдан.
+///
+/// Отдельный вид, а не `AccessEntry` с припиской: администратору нужна СВОДКА —
+/// кому что выдано по всему реестру. На карточке объект известен из адреса, а в
+/// сводке его надо назвать.
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectAccessEntry {
+    pub object_id: Uuid,
+    pub username: String,
+    pub name: String,
+    pub granted_by: String,
+    pub granted_at: String,
+}
+
 /// Выдача персонального доступа.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]

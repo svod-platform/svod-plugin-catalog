@@ -877,6 +877,29 @@ impl ChangeRequestRepo for PgCatalog {
 
 #[async_trait]
 impl AccessRepo for PgCatalog {
+    async fn list_all_access(&self) -> ApiResult<Vec<(Uuid, ObjectAccessGrant)>> {
+        let mut conn = self.pool.get().await.map_err(internal)?;
+        let rows: Vec<AccessRow> = object_access::table
+            .select(AccessRow::as_select())
+            .order(object_access::granted_at.desc())
+            .load(&mut *conn)
+            .await
+            .map_err(internal)?;
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                (
+                    r.object_id,
+                    ObjectAccessGrant {
+                        username: r.username,
+                        granted_by: r.granted_by,
+                        granted_at: r.granted_at.to_rfc3339(),
+                    },
+                )
+            })
+            .collect())
+    }
+
     async fn list_object_access(&self, object_id: Uuid) -> ApiResult<Vec<ObjectAccessGrant>> {
         let mut conn = self.pool.get().await.map_err(internal)?;
         let rows: Vec<AccessRow> = object_access::table
@@ -1097,6 +1120,10 @@ impl ChangeRequestRepo for MemCatalog {
 
 #[async_trait]
 impl AccessRepo for MemCatalog {
+    async fn list_all_access(&self) -> ApiResult<Vec<(Uuid, ObjectAccessGrant)>> {
+        Ok(self.access.read().unwrap().clone())
+    }
+
     async fn list_object_access(&self, object_id: Uuid) -> ApiResult<Vec<ObjectAccessGrant>> {
         Ok(self
             .access

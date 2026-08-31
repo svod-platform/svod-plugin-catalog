@@ -363,6 +363,12 @@ pub trait ChangeRequestRepo: Send + Sync {
 pub trait AccessRepo: Send + Sync {
     /// Гранты персонального доступа объекта (свежие сначала).
     async fn list_object_access(&self, object_id: Uuid) -> ApiResult<Vec<ObjectAccessGrant>>;
+    /// Все гранты сразу — для сводки в администрировании.
+    ///
+    /// Отдельный метод, а не обход объектов с вызовом `list_object_access`:
+    /// объектов шестьсот с лишним, и поштучный обход означал бы столько же
+    /// запросов ради одного экрана.
+    async fn list_all_access(&self) -> ApiResult<Vec<(Uuid, ObjectAccessGrant)>>;
     /// Выдать доступ (идемпотентно).
     async fn grant_object_access(
         &self,

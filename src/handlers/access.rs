@@ -9,7 +9,7 @@ use axum::{
 use uuid::Uuid;
 
 use crate::access;
-use crate::dto::{AccessEntry, GrantAccessRequest};
+use crate::dto::{AccessEntry, GrantAccessRequest, ObjectAccessEntry};
 use crate::store::ObjectAccessGrant;
 use svod_kernel::domain::access::AuthUser;
 use svod_kernel::error::{ApiResult, AppError};
@@ -64,6 +64,35 @@ pub async fn list_access(
         }
         out
     }))
+}
+
+#[utoipa::path(
+    get, path = "/api/v1/access", tag = "access",
+    description = "Все персональные доступы реестра — сводка для администрирования.",
+    responses((status = 200, body = [ObjectAccessEntry]), (status = 401), (status = 403))
+)]
+pub async fn list_all_access(
+    State(cx): State<CatalogCtx>,
+    CurrentUser(user): CurrentUser,
+) -> ApiResult<Json<Vec<ObjectAccessEntry>>> {
+    // Сводка по всему реестру — право администратора. Владелец видит доступы
+    // своей карточки на ней самой; здесь речь о чужих объектах тоже.
+    if !user.can(svod_kernel::authz::caps::ADMIN) {
+        return Err(AppError::Forbidden);
+    }
+    let grants = cx.grants.list_all_access().await?;
+    let mut out = Vec::with_capacity(grants.len());
+    for (object_id, g) in grants {
+        let e = to_entry(&cx, g).await;
+        out.push(ObjectAccessEntry {
+            object_id,
+            username: e.username,
+            name: e.name,
+            granted_by: e.granted_by,
+            granted_at: e.granted_at,
+        });
+    }
+    Ok(Json(out))
 }
 
 #[utoipa::path(
