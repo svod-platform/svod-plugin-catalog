@@ -102,6 +102,7 @@ audit_events (id) {
     actor_role -> Text,
     occurred_at -> Text,
     detail -> Nullable<Text>,
+    version_id -> Nullable<Uuid>,
 }
 }
 
@@ -214,6 +215,7 @@ struct AuditRow {
     actor_role: String,
     occurred_at: String,
     detail: Option<String>,
+    version_id: Option<Uuid>,
 }
 
 /// Строка персонального доступа.
@@ -379,6 +381,7 @@ fn all_rows(
             actor_role: e.actor_role.clone(),
             occurred_at: e.occurred_at.clone(),
             detail: e.detail.clone(),
+            version_id: e.version_id,
         })
         .collect();
     (vers, arts, notes, audit)
@@ -417,6 +420,7 @@ fn to_audit(r: AuditRow) -> ApiResult<AuditEvent> {
         actor_role: r.actor_role,
         occurred_at: r.occurred_at,
         detail: r.detail,
+        version_id: r.version_id,
     })
 }
 

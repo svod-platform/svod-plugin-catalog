@@ -147,6 +147,14 @@ pub struct AuditEvent {
     pub occurred_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// Версия, которой касается событие, — если оно про версию.
+    ///
+    /// Нужна для отсечения: `detail` содержит значения полей, а версии видны не
+    /// всем, журнал же отдаётся всем, кому виден объект. У событий про объект
+    /// целиком (создание, архивирование) версии нет, и это не пропуск.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub version_id: Option<Uuid>,
 }
 
 /// Версия карточки: генерик-поля жизненного цикла + ПРОДУКТОВЫЕ поля, которые

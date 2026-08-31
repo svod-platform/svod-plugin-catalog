@@ -146,4 +146,15 @@ CREATE INDEX idx_change_requests_open ON change_requests USING btree (status, re
 ALTER TABLE ONLY change_requests
     ADD CONSTRAINT change_requests_object_id_fkey FOREIGN KEY (object_id) REFERENCES registry_objects(id) ON DELETE CASCADE;",
     ),
+    // Событие аудита теперь может содержать значения полей версии («было →
+    // стало»), а версии видны не всем: у черновика и у версии с ограниченной
+    // видимостью свой круг читателей, журнал же отдаётся всем, кому виден
+    // объект. Привязка к версии нужна, чтобы отсечь значения при чтении.
+    //
+    // Колонка необязательная: у прежних событий её нет и не будет, и это
+    // правильное значение — «событие не про конкретную версию».
+    Migration::new(
+        "2026-08-31-000000_audit_version_link",
+        "ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS version_id uuid;",
+    ),
 ];

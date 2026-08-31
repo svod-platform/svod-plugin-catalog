@@ -52,6 +52,7 @@ fn ev(action: &str, actor: &str, role: &str, when: &str) -> AuditEvent {
         actor_role: role.into(),
         occurred_at: when.into(),
         detail: None,
+        version_id: None,
     }
 }
 

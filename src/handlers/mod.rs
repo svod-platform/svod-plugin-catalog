@@ -68,6 +68,21 @@ pub(crate) fn push_audit(
     user: &AuthUser,
     detail: Option<String>,
 ) {
+    push_version_audit(obj, action, user, detail, None)
+}
+
+/// Событие аудита, привязанное к версии.
+///
+/// Привязка обязательна, если `detail` содержит ЗНАЧЕНИЯ полей версии: журнал
+/// отдаётся всем, кому виден объект, а версии видны не всем, и без привязки
+/// отсечь такое событие не по чему (см. `redact_audit`).
+pub(crate) fn push_version_audit(
+    obj: &mut RegistryObject,
+    action: String,
+    user: &AuthUser,
+    detail: Option<String>,
+    version_id: Option<Uuid>,
+) {
     obj.audit.insert(
         0,
         AuditEvent {
@@ -78,9 +93,27 @@ pub(crate) fn push_audit(
             actor_role: user.role_label().into(),
             occurred_at: now_str(),
             detail,
+            version_id,
         },
     );
     obj.updated_at = today();
+}
+
+/// Убрать подробности событий по версиям, которых читателю не видно.
+///
+/// Само событие остаётся: скрывать факт правки незачем, да и невозможно — он и
+/// так виден по соседним событиям. Скрывается только содержимое: «Назначение:
+/// было → стало» пересказывает поля версии, до которых читателя не допустили.
+pub(crate) fn redact_audit(obj: &mut RegistryObject, user: &AuthUser, schema: &ObjectSchema) {
+    let visible: std::collections::HashSet<Uuid> = acl::visible_versions(obj, user, schema)
+        .iter()
+        .map(|v| v.id)
+        .collect();
+    for e in obj.audit.iter_mut() {
+        if e.version_id.is_some_and(|id| !visible.contains(&id)) {
+            e.detail = None;
+        }
+    }
 }
 
 /// Загрузить агрегат, выполнить мутацию, сохранить. На ошибке замыкания — без записи.
@@ -156,5 +189,8 @@ pub(crate) fn view_for_user(
     for v in copy.versions.iter_mut() {
         v.artifacts = acl::visible_artifacts(v, user, full);
     }
+    // Журнал уезжает вместе с объектом, поэтому чистится здесь же, а не только
+    // в GET .../audit: иначе подробности утекали бы вторым путём.
+    redact_audit(&mut copy, user, schema);
     copy
 }
