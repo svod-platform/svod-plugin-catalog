@@ -54,10 +54,14 @@ pub async fn get_audit(
     CurrentUser(user): CurrentUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Vec<AuditEvent>>> {
-    let obj = cx.objects.get(id).await?.ok_or(AppError::NotFound)?;
+    let mut obj = cx.objects.get(id).await?.ok_or(AppError::NotFound)?;
     if !access::object_visible(&obj, &user, &cx.schema) {
         return Err(AppError::Forbidden);
     }
+    // Событие правки версии несёт значения полей, а версии видны не всем:
+    // объект открыт читателю, черновик — нет. Факт правки остаётся, содержимое
+    // убирается.
+    super::redact_audit(&mut obj, &user, &cx.schema);
     Ok(Json(obj.audit))
 }
 

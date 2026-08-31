@@ -8,7 +8,7 @@ use axum::{
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::{mutate, next_label, push_audit, today};
+use super::{mutate, next_label, push_audit, push_version_audit, today};
 use crate::access;
 use crate::dto::{ActionRequest, UpdateVersionRequest};
 use crate::lifecycle::{self, VersionAction, is_editable};
@@ -161,6 +161,9 @@ pub async fn update_version(
     mutate(&cx, id, |obj| {
         super::require_modify_access(obj, &user, &granted, &cx.schema)?;
         let label;
+        // Что было до правки — снимаем ДО применения: сравнивать после уже не с
+        // чем, а хранить полную копию версии ради этого незачем.
+        let mut changes: Vec<crate::audit_diff::FieldChange> = Vec::new();
         {
             let v = obj.version_mut(vid).ok_or(AppError::NotFound)?;
             if !is_editable(v.status) {
@@ -193,18 +196,63 @@ pub async fn update_version(
                             fd.label_ru
                         )));
                     }
+                    let before = v.get_field(name);
+                    if &before != val {
+                        changes.push(crate::audit_diff::FieldChange {
+                            label: fd.label_ru.to_string(),
+                            before: crate::audit_diff::value_str(&before),
+                            after: crate::audit_diff::value_str(val),
+                        });
+                    }
                     v.set_field(name, val.clone());
                 }
             }
             if let Some(tr) = req.translations {
+                // Перевод — такое же содержимое карточки: читатель английской
+                // версии видит его вместо русского текста, и правка одного
+                // перевода в журнале обязана быть видна.
+                for (locale, field, before, after) in
+                    crate::audit_diff::translation_changes(&v.translations, &tr)
+                {
+                    let label = cx
+                        .schema
+                        .field(&field)
+                        .map(|f| f.label_ru.to_string())
+                        .unwrap_or(field);
+                    // Единственная альтернативная локаль сейчас — английская;
+                    // для любой другой честнее показать код, чем угадывать.
+                    let lang = if locale == "en" {
+                        "английский"
+                    } else {
+                        &locale
+                    };
+                    changes.push(crate::audit_diff::FieldChange {
+                        label: format!("{label} ({lang})"),
+                        before: crate::audit_diff::value_str(&serde_json::Value::String(before)),
+                        after: crate::audit_diff::value_str(&serde_json::Value::String(after)),
+                    });
+                }
                 svod_kernel::domain::models::merge_translations(&mut v.translations, tr);
             }
-            if let Some(x) = req.visibility {
+            if let Some(x) = req.visibility
+                && v.visibility != x
+            {
+                changes.push(crate::audit_diff::FieldChange {
+                    label: "Видимость версии".into(),
+                    before: v.visibility.label().into(),
+                    after: x.label().into(),
+                });
                 v.visibility = x;
             }
             label = v.version_label.clone();
         }
-        push_audit(obj, format!("Изменение версии {}", label), &user, None);
+        push_version_audit(
+            obj,
+            format!("Изменение версии {}", label),
+            &user,
+            crate::audit_diff::render(&changes),
+            Some(vid),
+        );
         Ok(Json(obj.version(vid).unwrap().clone()))
     })
     .await

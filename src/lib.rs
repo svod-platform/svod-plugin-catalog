@@ -9,8 +9,9 @@
 //! Продуктовые зависимости вынесены за швы ядра (шаг 6a): справочник учёток —
 //! `kernel::directory`, материализация уведомлений — `kernel::events::notify`,
 //! проверка ссылок — `kernel::linkcheck`.
-pub mod pg;
 /// Возможности, которые проверяет каталог. Проект решает, каким ролям их выдать.
+mod audit_diff;
+pub mod pg;
 mod schema_sql;
 pub mod seed;
 pub mod caps {
