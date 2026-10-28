@@ -83,7 +83,7 @@ impl Plugin for CatalogPlugin {
         PluginManifest {
             id: "catalog",
             version: env!("CARGO_PKG_VERSION"),
-            kernel: ">=0.1, <0.2",
+            kernel: ">=0.2, <0.3",
             name: "Каталог",
             deps: &[],
             default_enabled: true,
