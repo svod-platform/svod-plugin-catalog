@@ -34,6 +34,7 @@ use svod_kernel::platform::Port;
 use svod_kernel::AppState;
 use svod_kernel::domain::schema::ObjectSchema;
 use svod_kernel::plugin::{Plugin, PluginManifest};
+use svod_kernel::storage::Storage;
 
 use std::sync::Arc;
 
@@ -83,11 +84,12 @@ impl Plugin for CatalogPlugin {
         PluginManifest {
             id: "catalog",
             version: env!("CARGO_PKG_VERSION"),
-            kernel: ">=0.2, <0.3",
+            kernel: "0.3",
             name: "Каталог",
             deps: &[],
             default_enabled: true,
             requires: &[
+                Storage::NAME,
                 <dyn store::ObjectRepo as Port>::NAME,
                 <dyn store::AccessRepo as Port>::NAME,
             ],
@@ -99,10 +101,10 @@ impl Plugin for CatalogPlugin {
     /// Свои таблицы каталога — свои реализации портов (и демо-наполнение).
     async fn provide_ports(
         &self,
-        storage: &svod_kernel::storage::Storage,
         platform: &mut svod_kernel::platform::Platform,
     ) -> anyhow::Result<()> {
-        pg::provide(storage, platform).await?;
+        let storage = platform.require::<Storage>();
+        pg::provide(&storage, platform).await?;
         // Значения «из жизни» для справочников и перенос авторства знает тот,
         // кто владеет объектами, — каталог. Кладём источники в реестр рядом со
         // своими портами (раньше это были глобальные провайдеры процесса).
