@@ -21,12 +21,15 @@ use svod_kernel::domain::access::AuthUser;
 use svod_kernel::domain::schema::ObjectSchema;
 use svod_kernel::error::ApiResult;
 use svod_kernel::storage::{PgPool, Storage, dec, enc, internal, json_to_trans, trans_to_json};
+use svod_kernel::suggestions::Suggestions;
 
 use crate::dto::CatalogPage;
 use crate::store::{
     AccessRepo, AuditEvent, CardVersion, ChangeRequest, ChangeRequestRepo, ChangeRequestStatus,
     ObjectAccessGrant, ObjectList, ObjectRepo, RegistryObject, ReviewNote, VersionArtifact,
 };
+
+mod suggestions;
 
 diesel::table! {
 registry_objects (id) {
@@ -1341,6 +1344,7 @@ pub async fn provide(
             }
             platform.provide::<dyn ObjectRepo>(s.clone());
             platform.provide::<dyn ChangeRequestRepo>(s.clone());
+            platform.provide::<dyn Suggestions>(s.clone());
             platform.provide::<dyn AccessRepo>(s);
         }
         Storage::Memory { seed_demo } => {
@@ -1350,6 +1354,7 @@ pub async fn provide(
             }
             platform.provide::<dyn ObjectRepo>(s.clone());
             platform.provide::<dyn ChangeRequestRepo>(s.clone());
+            platform.provide::<dyn Suggestions>(s.clone());
             platform.provide::<dyn AccessRepo>(s);
         }
     }
