@@ -41,13 +41,15 @@ pub fn owns(obj: &RegistryObject, user: &AuthUser, schema: &ObjectSchema) -> boo
     let by_name = |s: &str| !s.trim().is_empty() && s == user.name;
     // Владельческие поля версии объявляет схема продукта (`.owner()`): у реестра ИИ
     // это бизнес-/технический владелец, у другого продукта — свои. Ядро имён не знает.
-    let owner_fields = schema.owner_fields();
-    obj.versions.iter().any(|v| v.created_by == user.sub)
-        || by_name(&obj.owner)
-        || obj.versions.iter().any(|v| {
-            owner_fields
-                .iter()
-                .any(|f| v.get_field(f).as_str().is_some_and(by_name))
+    by_name(&obj.owner)
+        || obj.versions.iter().any(|v| v.created_by == user.sub)
+        || schema.fields.iter().filter(|f| f.owner).any(|f| {
+            obj.versions.iter().any(|v| {
+                v.data
+                    .get(f.name)
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(by_name)
+            })
         })
 }
 

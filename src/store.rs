@@ -10,7 +10,10 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+use crate::dto::{CatalogListQuery, CatalogPage, ListQuery};
+use svod_kernel::domain::access::AuthUser;
 use svod_kernel::domain::models::Translations;
+use svod_kernel::domain::schema::ObjectSchema;
 use svod_kernel::error::ApiResult;
 
 /// Тип объекта — СТРОКОВЫЙ идентификатор из схемы продукта (`ai_service`/`model`
@@ -31,7 +34,7 @@ impl ObjectType {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OperationalStatus {
     Planned,
@@ -241,10 +244,22 @@ pub struct ObjectAccessGrant {
     pub granted_at: String,
 }
 
+pub enum ObjectList<'a> {
+    Legacy(&'a ListQuery),
+    Catalog(&'a CatalogListQuery),
+}
+
 /// Суб-порт: объекты/каталог (агрегат объект+версии+артефакты+замечания+аудит).
 #[async_trait]
 pub trait ObjectRepo: Send + Sync {
     async fn list(&self) -> ApiResult<Vec<RegistryObject>>;
+    /// Только то, что нужно для выдачи списка; не читает содержимое агрегата целиком.
+    async fn list_summaries(
+        &self,
+        user: &AuthUser,
+        schema: &ObjectSchema,
+        list: ObjectList<'_>,
+    ) -> ApiResult<CatalogPage>;
     async fn get(&self, id: Uuid) -> ApiResult<Option<RegistryObject>>;
     async fn code_exists(&self, code: &str) -> ApiResult<bool>;
     /// Коды объектов, начинающиеся с `prefix` (например, `SVC-2026-`). Грузит только
@@ -520,6 +535,10 @@ impl RegistryObject {
     pub fn published_version(&self) -> Option<&CardVersion> {
         self.current_published_version_id
             .and_then(|id| self.version(id))
+    }
+
+    pub(crate) fn visibility_with_version(&self, face: Option<&CardVersion>) -> Visibility {
+        face.map_or(self.visibility, |v| v.visibility)
     }
 }
 

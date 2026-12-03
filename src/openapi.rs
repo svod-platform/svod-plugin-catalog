@@ -19,6 +19,7 @@ use utoipa::OpenApi;
     ),
     paths(
         crate::handlers::objects::list_objects,
+        crate::handlers::objects::list_catalog_objects,
         crate::handlers::objects::create_object,
         crate::handlers::objects::get_object,
         crate::handlers::objects::update_object,
@@ -72,6 +73,9 @@ use utoipa::OpenApi;
         crate::handlers::requests::CreateRequestBody,
         crate::handlers::requests::DecisionBody,
         crate::dto::ObjectSummary,
+        crate::dto::CatalogLocale,
+        crate::dto::CatalogPage,
+        crate::dto::CatalogSort,
         crate::dto::ModerationItem,
         crate::dto::CreateObjectRequest,
         crate::dto::UpdateObjectRequest,

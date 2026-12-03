@@ -10,9 +10,13 @@ use uuid::Uuid;
 
 use super::{mutate, push_audit, today, view_for_user};
 use crate::access;
-use crate::dto::{CreateObjectRequest, ListQuery, ObjectSummary, UpdateObjectRequest};
+use crate::dto::{
+    CatalogListQuery, CatalogPage, CreateObjectRequest, ListQuery, ObjectSummary,
+    UpdateObjectRequest,
+};
 use crate::store::{
-    CardVersion, ObjectType, OperationalStatus, RegistryObject, VersionStatus, Visibility,
+    CardVersion, ObjectList, ObjectType, OperationalStatus, RegistryObject, VersionStatus,
+    Visibility,
 };
 use svod_kernel::domain::models::{self};
 use svod_kernel::error::{ApiResult, AppError};
@@ -29,40 +33,29 @@ pub async fn list_objects(
     CurrentUser(user): CurrentUser,
     Query(q): Query<ListQuery>,
 ) -> ApiResult<Json<Vec<ObjectSummary>>> {
-    let all = cx.objects.list().await?;
-    // Архивные объекты скрыты из каталога; показываем их только администратору,
-    // и только когда он явно запросил (админ-раздел «Объекты»).
-    let show_archived =
-        q.include_archived == Some(true) && user.can(svod_kernel::authz::caps::ADMIN);
-    let items = all
-        .iter()
-        .filter(|o| show_archived || o.archived_at.is_none())
-        .filter(|o| access::object_visible(o, &user, &cx.schema))
-        .filter(|o| q.object_type.as_ref().is_none_or(|t| &o.object_type == t))
-        .filter(|o| q.status.is_none_or(|s| o.operational_status == s))
-        .filter(|o| {
-            q.published
-                .is_none_or(|p| o.current_published_version_id.is_some() == p)
-        })
-        .filter(|o| match &q.q {
-            None => true,
-            Some(needle) => {
-                let n = needle.to_lowercase();
-                format!(
-                    "{} {} {} {} {}",
-                    o.name,
-                    o.code,
-                    o.owner,
-                    o.department,
-                    o.campus.as_deref().unwrap_or("")
-                )
-                .to_lowercase()
-                .contains(&n)
-            }
-        })
-        .map(|o| ObjectSummary::of(o, &cx.schema))
-        .collect();
-    Ok(Json(items))
+    let page = cx
+        .objects
+        .list_summaries(&user, &cx.schema, ObjectList::Legacy(&q))
+        .await?;
+    Ok(Json(page.items))
+}
+
+#[utoipa::path(
+    get, path = "/api/v1/catalog/objects", tag = "objects",
+    description = "Каталог с поиском, фильтрами и разбивкой на страницы. Для выгрузки всех совпадений передайте export=true.",
+    params(CatalogListQuery),
+    responses((status = 200, body = CatalogPage), (status = 400), (status = 401))
+)]
+pub async fn list_catalog_objects(
+    State(cx): State<CatalogCtx>,
+    CurrentUser(user): CurrentUser,
+    Query(q): Query<CatalogListQuery>,
+) -> ApiResult<Json<CatalogPage>> {
+    let page = cx
+        .objects
+        .list_summaries(&user, &cx.schema, ObjectList::Catalog(&q))
+        .await?;
+    Ok(Json(page))
 }
 
 /// Автогенерация человекочитаемого кода объекта: `ПРЕФИКС-ГГГГ-NNN`, где префикс

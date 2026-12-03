@@ -11,6 +11,7 @@
 //! проверка ссылок — `kernel::linkcheck`.
 /// Возможности, которые проверяет каталог. Проект решает, каким ролям их выдать.
 mod audit_diff;
+mod listing;
 pub mod pg;
 mod schema_sql;
 pub mod seed;
@@ -105,13 +106,7 @@ impl Plugin for CatalogPlugin {
     ) -> anyhow::Result<()> {
         let storage = platform.require::<Storage>();
         pg::provide(&storage, platform).await?;
-        // Значения «из жизни» для справочников и перенос авторства знает тот,
-        // кто владеет объектами, — каталог. Кладём источники в реестр рядом со
-        // своими портами (раньше это были глобальные провайдеры процесса).
-        let objects = platform.require::<dyn store::ObjectRepo>();
-        platform.provide::<dyn svod_kernel::suggestions::Suggestions>(Arc::new(
-            CatalogSuggestions { objects },
-        ));
+        // Перенос авторства остаётся у владельца записей о доступе.
         let grants = platform.require::<dyn store::AccessRepo>();
         platform.provide::<dyn svod_kernel::authorship::Authorship>(Arc::new(CatalogAuthorship {
             grants,
@@ -133,6 +128,7 @@ impl Plugin for CatalogPlugin {
             access, artifacts, identity, moderation, notes, objects, requests, versions,
         };
         axum::Router::new()
+            .route("/catalog/objects", get(objects::list_catalog_objects))
             .route(
                 "/objects",
                 get(objects::list_objects).post(objects::create_object),
@@ -205,40 +201,6 @@ impl Plugin for CatalogPlugin {
                 "/admin/identity/reassign",
                 post(identity::reassign_identity),
             )
-    }
-}
-
-/// Подсказки значений: что уже встречается в карточках.
-struct CatalogSuggestions {
-    objects: Arc<dyn store::ObjectRepo>,
-}
-
-#[async_trait::async_trait]
-impl svod_kernel::suggestions::Suggestions for CatalogSuggestions {
-    async fn values(&self, kind: &str) -> Vec<String> {
-        let objs = self.objects.list().await.unwrap_or_default();
-        let mut v: Vec<String> = match kind {
-            "department" => objs.iter().map(|o| o.department.clone()).collect(),
-            "owner" => objs.iter().map(|o| o.owner.clone()).collect(),
-            "campus" => objs.iter().filter_map(|o| o.campus.clone()).collect(),
-            "object" => objs.iter().map(|o| o.code.clone()).collect(),
-            other => objs
-                .iter()
-                .flat_map(|o| o.versions.iter())
-                .filter_map(|ver| {
-                    let field = match other {
-                        "deployment_zone" => "deploymentZone",
-                        "model_class" => "modelClass",
-                        _ => return None,
-                    };
-                    ver.get_field(field).as_str().map(str::to_string)
-                })
-                .collect(),
-        };
-        v.retain(|s| !s.trim().is_empty());
-        v.sort();
-        v.dedup();
-        v
     }
 }
 
