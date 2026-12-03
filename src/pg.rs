@@ -17,13 +17,15 @@ use diesel::prelude::*;
 use diesel_async::{AsyncConnection, RunQueryDsl};
 use uuid::Uuid;
 
+use svod_kernel::domain::access::AuthUser;
 use svod_kernel::domain::schema::ObjectSchema;
 use svod_kernel::error::ApiResult;
 use svod_kernel::storage::{PgPool, Storage, dec, enc, internal, json_to_trans, trans_to_json};
 
+use crate::dto::CatalogPage;
 use crate::store::{
     AccessRepo, AuditEvent, CardVersion, ChangeRequest, ChangeRequestRepo, ChangeRequestStatus,
-    ObjectAccessGrant, ObjectRepo, RegistryObject, ReviewNote, VersionArtifact,
+    ObjectAccessGrant, ObjectList, ObjectRepo, RegistryObject, ReviewNote, VersionArtifact,
 };
 
 diesel::table! {
@@ -176,6 +178,16 @@ struct VerRow {
     /// `CardVersion::get_field`, читается через `set_field` (см. `assemble`).
     data: serde_json::Value,
 }
+
+// Объект, версия, метка, видимость, автор и значения владельческих полей.
+type SummaryVersionRow = (
+    Uuid,
+    Uuid,
+    String,
+    String,
+    String,
+    Vec<Option<serde_json::Value>>,
+);
 
 #[derive(Queryable, Selectable, Insertable)]
 #[diesel(table_name = version_artifacts, check_for_backend(diesel::pg::Pg))]
@@ -459,6 +471,14 @@ fn assemble(
         }
         versions.push(cv);
     }
+    assemble_object(o, versions, audit)
+}
+
+fn assemble_object(
+    o: ObjRow,
+    versions: Vec<CardVersion>,
+    audit: Vec<AuditEvent>,
+) -> ApiResult<RegistryObject> {
     Ok(RegistryObject {
         id: o.id,
         code: o.code,
@@ -683,6 +703,88 @@ impl ObjectRepo for PgCatalog {
             out.push(assemble(o, vlist, a_sub, n_sub, aud)?);
         }
         Ok(out)
+    }
+
+    async fn list_summaries(
+        &self,
+        user: &AuthUser,
+        schema: &ObjectSchema,
+        list: ObjectList<'_>,
+    ) -> ApiResult<CatalogPage> {
+        use diesel::sql_types::{Array, Jsonb, Nullable, Text};
+
+        let show_archived = list.show_archived(user);
+        let owner_fields = schema.owner_fields();
+        let (objs, vers) = {
+            let mut conn = self.pool.get().await.map_err(internal)?;
+            // Объекты и версии должны быть из одного снимка: публикация меняет
+            // ссылку на версию и саму версию одной транзакцией.
+            conn.build_transaction()
+                .repeatable_read()
+                .read_only()
+                .run::<_, diesel::result::Error, _>(async |conn| {
+                    let mut query = registry_objects::table.into_boxed();
+                    if !show_archived {
+                        query = query.filter(registry_objects::archived_at.is_null());
+                    }
+                    let objs: Vec<ObjRow> = query.select(ObjRow::as_select()).load(conn).await?;
+                    if objs.is_empty() {
+                        return Ok((objs, Vec::new()));
+                    }
+                    let ids: Vec<_> = objs.iter().map(|o| o.id).collect();
+                    let owners = diesel::dsl::sql::<Array<Nullable<Jsonb>>>(
+                        "ARRAY(SELECT card_versions.data -> field FROM unnest(",
+                    )
+                    .bind::<Array<Text>, _>(owner_fields.as_slice())
+                    .sql(") WITH ORDINALITY AS fields(field, ord) ORDER BY ord)");
+                    let vers: Vec<SummaryVersionRow> = card_versions::table
+                        .filter(card_versions::object_id.eq_any(ids))
+                        .select((
+                            card_versions::object_id,
+                            card_versions::id,
+                            card_versions::version_label,
+                            card_versions::visibility,
+                            card_versions::created_by,
+                            owners,
+                        ))
+                        .order((card_versions::object_id, card_versions::seq.asc()))
+                        .load(conn)
+                        .await?;
+                    Ok((objs, vers))
+                })
+                .await
+                .map_err(internal)?
+        };
+
+        // Неполные агрегаты остаются внутри этого метода. Они содержат только
+        // данные для проверки доступа и построения ObjectSummary.
+        let mut versions: HashMap<Uuid, Vec<CardVersion>> = HashMap::new();
+        for (object_id, id, version_label, visibility, created_by, owners) in vers {
+            let data = owner_fields
+                .iter()
+                .zip(owners)
+                .filter_map(|(&field, value)| {
+                    let value = value?;
+                    value.is_string().then(|| (field.to_owned(), value))
+                })
+                .collect();
+            versions.entry(object_id).or_default().push(CardVersion {
+                id,
+                version_label,
+                visibility: dec(&visibility)?,
+                created_by,
+                data,
+                ..Default::default()
+            });
+        }
+        let objects = objs
+            .into_iter()
+            .map(|o| {
+                let versions = versions.remove(&o.id).unwrap_or_default();
+                assemble_object(o, versions, Vec::new())
+            })
+            .collect::<ApiResult<Vec<_>>>()?;
+        list.read(&objects, user, schema)
     }
 
     async fn get(&self, id: Uuid) -> ApiResult<Option<RegistryObject>> {
@@ -1012,6 +1114,14 @@ pub struct MemCatalog {
 impl ObjectRepo for MemCatalog {
     async fn list(&self) -> ApiResult<Vec<RegistryObject>> {
         Ok(self.objects.read().unwrap().clone())
+    }
+    async fn list_summaries(
+        &self,
+        user: &AuthUser,
+        schema: &ObjectSchema,
+        list: ObjectList<'_>,
+    ) -> ApiResult<CatalogPage> {
+        list.read(&self.objects.read().unwrap(), user, schema)
     }
     async fn get(&self, id: Uuid) -> ApiResult<Option<RegistryObject>> {
         Ok(self

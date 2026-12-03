@@ -25,6 +25,56 @@ pub struct ListQuery {
     pub include_archived: Option<bool>,
 }
 
+#[derive(Debug, Deserialize, IntoParams)]
+#[serde(rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
+pub struct CatalogListQuery {
+    /// Поиск по названию (в том числе переводу), коду, владельцу, подразделению и кампусу.
+    pub q: Option<String>,
+    pub object_type: Option<ObjectType>,
+    pub status: Option<OperationalStatus>,
+    pub published: Option<bool>,
+    pub campus: Option<String>,
+    pub department: Option<String>,
+    /// Действующая видимость: опубликованной версии, иначе последней версии или объекта.
+    pub visibility: Option<Visibility>,
+    /// Язык выдачи и сортировки по названию. По умолчанию `ru`.
+    pub locale: Option<CatalogLocale>,
+    /// Порядок выдачи. По умолчанию по названию.
+    pub sort: Option<CatalogSort>,
+    /// Сколько совпадений пропустить. По умолчанию 0.
+    pub offset: Option<usize>,
+    /// Размер страницы. По умолчанию 24, ограничивается диапазоном от 1 до 100.
+    pub limit: Option<i64>,
+    /// Вернуть все совпадения, не применяя `offset` и `limit`.
+    pub export: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogLocale {
+    Ru,
+    En,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogSort {
+    Name,
+    Status,
+    Versions,
+    Code,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CatalogPage {
+    pub items: Vec<ObjectSummary>,
+    /// Количество совпадений до разбивки на страницы.
+    pub total: usize,
+    /// Подразделения по всем доступным неархивным объектам, до фильтрации.
+    pub departments: Vec<String>,
+}
+
 /// Краткая карточка для списка каталога.
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -55,7 +105,8 @@ pub struct ObjectSummary {
 impl ObjectSummary {
     pub fn of(o: &RegistryObject, schema: &ObjectSchema) -> Self {
         // Технический владелец — поле версии; берём из опубликованной, иначе из последней.
-        let face = o.published_version().or_else(|| o.versions.last());
+        let published = o.published_version();
+        let face = published.or_else(|| o.versions.last());
         ObjectSummary {
             id: o.id,
             code: o.code.clone(),
@@ -71,18 +122,21 @@ impl ObjectSummary {
             // по опубликованной версии (см. `access::has_published_access`), и
             // список каталога показывал одно, а работало другое: администратор
             // менял видимость объекта, у остальных не менялось ничего.
-            visibility: face.map(|v| v.visibility).unwrap_or(o.visibility),
+            visibility: o.visibility_with_version(face),
             // «Ответственный» для списка каталога: последнее из полей, помеченных в
             // схеме как владельческие (у реестра ИИ это технический владелец).
             // Имён продуктовых полей каталог не знает — берёт их из схемы.
             technical_owner: face.and_then(|v| {
                 schema
-                    .owner_fields()
-                    .last()
-                    .map(|f| v.get_field(f).as_str().unwrap_or_default().to_string())
+                    .fields
+                    .iter()
+                    .rev()
+                    .find(|f| f.owner)
+                    .and_then(|f| v.data.get(f.name)?.as_str())
                     .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned)
             }),
-            published_version_label: o.published_version().map(|v| v.version_label.clone()),
+            published_version_label: published.map(|v| v.version_label.clone()),
             version_count: o.versions.len(),
             archived: o.archived_at.is_some(),
         }

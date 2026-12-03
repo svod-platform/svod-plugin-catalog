@@ -11,6 +11,7 @@
 //! проверка ссылок — `kernel::linkcheck`.
 /// Возможности, которые проверяет каталог. Проект решает, каким ролям их выдать.
 mod audit_diff;
+mod listing;
 pub mod pg;
 mod schema_sql;
 pub mod seed;
@@ -133,6 +134,7 @@ impl Plugin for CatalogPlugin {
             access, artifacts, identity, moderation, notes, objects, requests, versions,
         };
         axum::Router::new()
+            .route("/catalog/objects", get(objects::list_catalog_objects))
             .route(
                 "/objects",
                 get(objects::list_objects).post(objects::create_object),
