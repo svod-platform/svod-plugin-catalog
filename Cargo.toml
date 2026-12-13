@@ -1,6 +1,6 @@
 [package]
 name = "svod-plugin-catalog"
-version = "0.4.0"
+version = "0.5.0"
 # Версионируется независимо от продукта: совместимость с ядром и другими
 # плагинами объявлена в паспорте (`PluginManifest`) и проверяется на старте.
 edition = "2024"
@@ -11,18 +11,18 @@ edition = "2024"
 # описывает продуктовая схема (kernel::domain::schema), а не этот крейт.
 # Зависит ТОЛЬКО от ядра.
 [dependencies]
-svod-kernel = { version = "0.3", registry = "hse-t1-fkn" }
+svod-kernel = { version = "0.4", registry = "hse-t1-fkn" }
 axum = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-utoipa = { version = "6", features = ["axum_extras", "uuid", "chrono"] }
+utoipa = { version = "6", features = ["axum_extras", "uuid"] }
 uuid = { version = "1", features = ["v4", "serde"] }
-chrono = { version = "0.4", features = ["serde", "clock"] }
+jiff = { version = "1", features = ["serde"] }
 async-trait = "0.1"
 tracing = "0.1"
 icu_collator = "2.4"
 icu_locale_core = "2.4"
 # Свои таблицы каталога (объекты, версии, артефакты, замечания, аудит, доступы).
 anyhow = "1"
-diesel-async = { version = "0.9", features = ["postgres", "deadpool"] }
-diesel = { version = "2.3", default-features = false, features = ["postgres_backend", "uuid", "chrono", "serde_json", "64-column-tables"] }
+diesel-async = { version = "0.10", features = ["postgres", "deadpool"] }
+diesel = { version = "2.4.1", default-features = false, features = ["postgres_backend", "uuid", "jiff", "serde_json", "64-column-tables"] }
