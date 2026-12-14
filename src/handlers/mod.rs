@@ -10,19 +10,19 @@ pub mod requests;
 pub mod versions;
 
 use crate::CatalogCtx;
-use jiff::{ZonedDateTime, civil::Date};
+use jiff::civil::Date;
 use svod_kernel::domain::schema::ObjectSchema;
 use uuid::Uuid;
 
 use crate::access as acl;
 
 use crate::store::{AuditEvent, CardVersion, RegistryObject};
-use svod_kernel::datetime::now_str;
+use svod_kernel::datetime::{now_str, server_now};
 use svod_kernel::domain::access::AuthUser;
 use svod_kernel::error::{ApiResult, AppError};
 
 pub(crate) fn today() -> Date {
-    ZonedDateTime::now().date()
+    server_now().date()
 }
 
 /// Гейт на изменение объекта: модератор/админ (staff), владелец (`access::owns`)
