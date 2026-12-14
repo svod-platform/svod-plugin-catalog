@@ -6,6 +6,7 @@ use axum::{
     http::StatusCode,
 };
 use serde::Deserialize;
+use serde_json::Value;
 use uuid::Uuid;
 
 use super::{mutate, next_label, push_audit, push_version_audit, today};
@@ -13,7 +14,7 @@ use crate::access;
 use crate::dto::{ActionRequest, UpdateVersionRequest};
 use crate::lifecycle::{self, VersionAction, is_editable};
 use crate::store::{CardVersion, NoteState, ReviewNote, VersionStatus};
-use svod_kernel::domain::schema::FieldKind;
+use svod_kernel::domain::schema::{FieldDescriptor, FieldKind};
 use svod_kernel::error::{ApiResult, AppError};
 use svod_kernel::session::CurrentUser;
 
@@ -181,16 +182,7 @@ pub async fn update_version(
                     let Some(fd) = sc.field(name) else {
                         return Err(AppError::BadRequest(format!("Неизвестное поле «{name}»")));
                     };
-                    let ok = match fd.kind {
-                        FieldKind::Bool => val.is_boolean(),
-                        FieldKind::List => val.is_array(),
-                        FieldKind::Enum => fd
-                            .enum_options
-                            .as_ref()
-                            .is_some_and(|o| val.as_str().is_some_and(|v| o.contains(&v))),
-                        _ => val.is_string(),
-                    };
-                    if !ok {
+                    if !valid_field_value(fd, val) {
                         return Err(AppError::BadRequest(format!(
                             "Недопустимое значение поля «{}»",
                             fd.label_ru
@@ -253,7 +245,7 @@ pub async fn update_version(
             crate::audit_diff::render(&changes),
             Some(vid),
         );
-        Ok(Json(obj.version(vid).unwrap().clone()))
+        Ok(Json(obj.version(vid).ok_or(AppError::NotFound)?.clone()))
     })
     .await
 }
@@ -312,7 +304,7 @@ pub async fn version_action(
                 .ok_or_else(|| {
                     AppError::BadRequest("Для возврата на доработку требуется замечание".into())
                 })?;
-            let v = obj.version_mut(vid).unwrap();
+            let v = obj.version_mut(vid).ok_or(AppError::NotFound)?;
             v.notes.push(ReviewNote {
                 id: Uuid::new_v4(),
                 section: note.section.clone(),
@@ -345,7 +337,7 @@ pub async fn version_action(
         }
         // 4. Применение статуса к версии
         {
-            let v = obj.version_mut(vid).unwrap();
+            let v = obj.version_mut(vid).ok_or(AppError::NotFound)?;
             if action == VersionAction::Publish {
                 v.published_at = Some(now);
             }
@@ -362,10 +354,10 @@ pub async fn version_action(
             v.status = s.to;
         }
         // 5. Аудит + событие (live-updates) с персональной адресацией
-        let label = obj.version(vid).unwrap().version_label.clone();
+        let version = obj.version(vid).ok_or(AppError::NotFound)?.clone();
         push_audit(
             obj,
-            format!("{} — версия {}", s.label, label),
+            format!("{} — версия {}", s.label, version.version_label),
             &user,
             Some(format!("{} → {}", from_status.label(), s.to.label())),
         );
@@ -408,7 +400,7 @@ pub async fn version_action(
             // вложенных сущностей нет, событие и так адресует версию.
             anchor: None,
         };
-        Ok((obj.version(vid).unwrap().clone(), ev))
+        Ok((version, ev))
     })
     .await?;
 
@@ -419,4 +411,33 @@ pub async fn version_action(
     svod_kernel::events::notify(&cx.platform, &ev, &user.sub).await;
     svod_kernel::events::publish(&cx.platform, ev);
     Ok(Json(version))
+}
+
+fn valid_field_value(field: &FieldDescriptor, value: &Value) -> bool {
+    match field.kind {
+        FieldKind::Bool => value.is_boolean(),
+        FieldKind::List => value
+            .as_array()
+            .is_some_and(|items| items.iter().all(Value::is_string)),
+        FieldKind::Enum => field
+            .enum_options
+            .as_ref()
+            .is_some_and(|options| value.as_str().is_some_and(|item| options.contains(&item))),
+        _ => value.is_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn object_code_lists_reject_non_string_elements() {
+        let field = FieldDescriptor::new("relatedObjects", FieldKind::List, "data").refs_objects();
+        assert!(valid_field_value(&field, &json!(["RES-2024-001"])));
+        assert!(valid_field_value(&field, &json!([])));
+        assert!(!valid_field_value(&field, &json!(["RES-2024-001", 2])));
+    }
 }

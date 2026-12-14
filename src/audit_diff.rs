@@ -208,17 +208,23 @@ mod tests {
 
     #[test]
     fn lists_changes_separated_by_semicolon() {
-        let out = render(&[ch("Назначение", "было", "стало"), ch("Теги", "а", "б")]).unwrap();
-        assert_eq!(out, "Назначение: было → стало; Теги: а → б");
+        let out = render(&[ch("Назначение", "было", "стало"), ch("Теги", "а", "б")]);
+        assert_eq!(
+            out.as_deref(),
+            Some("Назначение: было → стало; Теги: а → б")
+        );
     }
 
     #[test]
-    fn overflow_collapses_into_counter() {
+    fn overflow_collapses_into_counter() -> anyhow::Result<()> {
+        use anyhow::Context;
+
         let many: Vec<_> = (0..MAX_FIELDS + 3)
             .map(|i| ch(&format!("Поле {i}"), "а", "б"))
             .collect();
-        let out = render(&many).unwrap();
+        let out = render(&many).context("missing audit diff")?;
         assert!(out.ends_with("и ещё полей: 3"), "{out}");
         assert_eq!(out.matches(" → ").count(), MAX_FIELDS);
+        Ok(())
     }
 }

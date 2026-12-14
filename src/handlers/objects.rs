@@ -146,7 +146,7 @@ pub async fn create_object(
             };
             // Продуктовые поля пусты; бизнес-владельца преднаполняем владельцем
             // объекта (поле объявлено схемой продукта, ядро о нём не знает).
-            if !req.owner.trim().is_empty() {
+            if !req.owner.trim().is_empty() && cx.schema.field("businessOwner").is_some() {
                 v.set_field(
                     "businessOwner",
                     serde_json::Value::String(req.owner.clone()),

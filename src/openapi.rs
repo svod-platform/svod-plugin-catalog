@@ -102,7 +102,7 @@ mod tests {
     use serde_json::{json, to_value};
 
     #[test]
-    fn catalog_lifecycle_dates_are_date_only_in_json() {
+    fn catalog_lifecycle_dates_are_date_only_in_json() -> serde_json::Result<()> {
         let mut object = crate::seed::seed().remove(0);
         let leap_day = date(2024, 2, 29);
         object.created_at = leap_day;
@@ -113,7 +113,7 @@ mod tests {
         version.published_at = Some(leap_day);
         version.archived_at = None;
 
-        let value = to_value(&object).unwrap();
+        let value = to_value(&object)?;
         assert_eq!(value["createdAt"], "2024-02-29");
         assert_eq!(value["updatedAt"], "2024-03-01");
         assert_eq!(value["archivedAt"], "2024-03-01");
@@ -121,11 +121,12 @@ mod tests {
         assert_eq!(version["createdAt"], "2024-02-29");
         assert_eq!(version["publishedAt"], "2024-02-29");
         assert!(version.get("archivedAt").is_none());
+        Ok(())
     }
 
     #[test]
-    fn catalog_lifecycle_dates_keep_required_and_nullable_openapi_types() {
-        let api = to_value(PluginApi::openapi()).unwrap();
+    fn catalog_lifecycle_dates_keep_required_and_nullable_openapi_types() -> anyhow::Result<()> {
+        let api = to_value(PluginApi::openapi())?;
         let schemas = &api["components"]["schemas"];
         for (dto, field, required) in [
             ("RegistryObject", "createdAt", true),
@@ -147,12 +148,13 @@ mod tests {
             assert_eq!(
                 schema["required"]
                     .as_array()
-                    .unwrap()
+                    .ok_or_else(|| anyhow::anyhow!("missing {dto}.required"))?
                     .iter()
                     .any(|value| value == field),
                 required,
                 "{dto}.{field}",
             );
         }
+        Ok(())
     }
 }

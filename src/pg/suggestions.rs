@@ -115,7 +115,13 @@ impl Suggestions for MemCatalog {
         let Some(field) = Field::for_kind(kind) else {
             return Vec::new();
         };
-        let objects = self.objects.read().unwrap();
+        let objects = match self.objects.read() {
+            Ok(objects) => objects,
+            Err(error) => {
+                tracing::warn!(kind, %error, "Не удалось получить подсказки каталога");
+                return Vec::new();
+            }
+        };
         let mut values = BTreeSet::new();
         for object in objects.iter() {
             let value = match field {

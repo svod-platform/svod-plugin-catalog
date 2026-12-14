@@ -22,7 +22,9 @@ use svod_kernel::datetime::utc_rfc3339;
 use svod_kernel::domain::access::AuthUser;
 use svod_kernel::domain::schema::ObjectSchema;
 use svod_kernel::error::ApiResult;
-use svod_kernel::storage::{PgPool, Storage, dec, enc, internal, json_to_trans, trans_to_json};
+use svod_kernel::storage::{
+    PgPool, Storage, dec, internal, json_to_trans, trans_to_json, try_enc as enc,
+};
 use svod_kernel::suggestions::Suggestions;
 
 use crate::dto::CatalogPage;
@@ -286,17 +288,17 @@ fn to_request(r: ReqRow) -> ApiResult<ChangeRequest> {
 }
 
 // ── domain -> rows ───────────────────────────────────────────────────────────
-fn obj_row(o: &RegistryObject) -> ObjRow {
-    ObjRow {
+fn obj_row(o: &RegistryObject) -> ApiResult<ObjRow> {
+    Ok(ObjRow {
         id: o.id,
         code: o.code.clone(),
-        object_type: enc(&o.object_type),
+        object_type: enc(&o.object_type)?,
         name: o.name.clone(),
         department: o.department.clone(),
         campus: o.campus.clone(),
         owner: o.owner.clone(),
-        operational_status: enc(&o.operational_status),
-        visibility: enc(&o.visibility),
+        operational_status: enc(&o.operational_status)?,
+        visibility: enc(&o.visibility)?,
         short_description: o.short_description.clone(),
         current_published_version_id: o.current_published_version_id,
         created_at: o.created_at,
@@ -304,7 +306,7 @@ fn obj_row(o: &RegistryObject) -> ObjRow {
         archived_at: o.archived_at,
         bilingual: o.bilingual,
         translations: trans_to_json(&o.translations),
-    }
+    })
 }
 
 /// Продуктовые поля версии как JSONB-карта camelCase → значение (для колонки `data`,
@@ -333,7 +335,7 @@ fn version_data(v: &CardVersion, schema: Option<&ObjectSchema>) -> serde_json::V
 fn all_rows(
     o: &RegistryObject,
     schema: Option<&ObjectSchema>,
-) -> (Vec<VerRow>, Vec<ArtRow>, Vec<NoteRow>, Vec<AuditRow>) {
+) -> ApiResult<(Vec<VerRow>, Vec<ArtRow>, Vec<NoteRow>, Vec<AuditRow>)> {
     let mut vers = Vec::new();
     let mut arts = Vec::new();
     let mut notes = Vec::new();
@@ -343,8 +345,8 @@ fn all_rows(
             object_id: o.id,
             seq: vi as i32,
             version_label: v.version_label.clone(),
-            status: enc(&v.status),
-            visibility: enc(&v.visibility),
+            status: enc(&v.status)?,
+            visibility: enc(&v.visibility)?,
             based_on_version_id: v.based_on_version_id,
             created_by: v.created_by.clone(),
             created_at: v.created_at,
@@ -359,11 +361,11 @@ fn all_rows(
                 id: a.id,
                 version_id: v.id,
                 seq: ai as i32,
-                artifact_type: enc(&a.artifact_type),
+                artifact_type: enc(&a.artifact_type)?,
                 title: a.title.clone(),
                 url: a.url.clone(),
-                visibility: enc(&a.visibility),
-                state: enc(&a.state),
+                visibility: enc(&a.visibility)?,
+                state: enc(&a.state)?,
             });
         }
         for (ni, n) in v.notes.iter().enumerate() {
@@ -374,7 +376,7 @@ fn all_rows(
                 section: n.section.clone(),
                 field: n.field.clone(),
                 body: n.body.clone(),
-                state: enc(&n.state),
+                state: enc(&n.state)?,
                 created_by: n.created_by.clone(),
                 created_at: n.created_at.clone(),
             });
@@ -396,7 +398,7 @@ fn all_rows(
             version_id: e.version_id,
         })
         .collect();
-    (vers, arts, notes, audit)
+    Ok((vers, arts, notes, audit))
 }
 
 // ── rows -> domain ───────────────────────────────────────────────────────────
@@ -518,7 +520,6 @@ pub struct PgCatalog {
 }
 
 impl PgCatalog {
-    /// Есть ли в каталоге хоть один объект (нужно для первичного наполнения).
     async fn is_empty(&self) -> ApiResult<bool> {
         let mut conn = self.pool.get().await.map_err(internal)?;
         let count: i64 = registry_objects::table
@@ -531,8 +532,8 @@ impl PgCatalog {
 
     /// Записать агрегат целиком (при `replace` — с заменой прежних строк).
     async fn write_aggregate(&self, obj: RegistryObject, replace: bool) -> ApiResult<()> {
-        let o = obj_row(&obj);
-        let (vers, arts, notes, audit) = all_rows(&obj, self.schema.as_deref());
+        let o = obj_row(&obj)?;
+        let (vers, arts, notes, audit) = all_rows(&obj, self.schema.as_deref())?;
         let oid = obj.id;
         let mut conn = self.pool.get().await.map_err(internal)?;
         // diesel-async 0.9: transaction принимает нативное async-замыкание (AsyncFnOnce).
@@ -904,10 +905,10 @@ impl ChangeRequestRepo for PgCatalog {
                 change_requests::id.eq(req.id),
                 change_requests::object_id.eq(req.object_id),
                 change_requests::version_id.eq(req.version_id),
-                change_requests::kind.eq(enc(&req.kind)),
+                change_requests::kind.eq(enc(&req.kind)?),
                 change_requests::payload.eq(serde_json::Value::Object(req.payload.clone())),
                 change_requests::reason.eq(&req.reason),
-                change_requests::status.eq(enc(&req.status)),
+                change_requests::status.eq(enc(&req.status)?),
                 change_requests::requested_by.eq(&req.requested_by),
             ))
             .returning(ReqRow::as_select())
@@ -932,7 +933,7 @@ impl ChangeRequestRepo for PgCatalog {
     async fn open_requests(&self) -> ApiResult<Vec<ChangeRequest>> {
         let mut conn = self.pool.get().await.map_err(internal)?;
         let rows: Vec<ReqRow> = change_requests::table
-            .filter(change_requests::status.eq(enc(&ChangeRequestStatus::Open)))
+            .filter(change_requests::status.eq(enc(&ChangeRequestStatus::Open)?))
             .select(ReqRow::as_select())
             .order(change_requests::requested_at.desc())
             .load(&mut *conn)
@@ -963,7 +964,7 @@ impl ChangeRequestRepo for PgCatalog {
         let mut conn = self.pool.get().await.map_err(internal)?;
         let row: Option<ReqRow> = diesel::update(change_requests::table.find(id))
             .set((
-                change_requests::status.eq(enc(&status)),
+                change_requests::status.eq(enc(&status)?),
                 change_requests::decided_by.eq(Some(decided_by)),
                 change_requests::decided_at.eq(Some(Timestamp::now())),
                 change_requests::decision_note.eq(note),
@@ -1100,7 +1101,7 @@ impl AccessRepo for PgCatalog {
     }
 }
 
-/// Каталог в памяти (демо и тесты).
+/// Каталог в памяти.
 #[derive(Default)]
 pub struct MemCatalog {
     objects: RwLock<Vec<RegistryObject>>,
@@ -1113,7 +1114,7 @@ pub struct MemCatalog {
 #[async_trait]
 impl ObjectRepo for MemCatalog {
     async fn list(&self) -> ApiResult<Vec<RegistryObject>> {
-        Ok(self.objects.read().unwrap().clone())
+        Ok(self.objects.read().map_err(internal)?.clone())
     }
     async fn list_summaries(
         &self,
@@ -1121,36 +1122,38 @@ impl ObjectRepo for MemCatalog {
         schema: &ObjectSchema,
         list: ObjectList<'_>,
     ) -> ApiResult<CatalogPage> {
-        list.read(&self.objects.read().unwrap(), user, schema)
+        let objects = self.objects.read().map_err(internal)?;
+        list.read(&objects, user, schema)
     }
     async fn get(&self, id: Uuid) -> ApiResult<Option<RegistryObject>> {
         Ok(self
             .objects
             .read()
-            .unwrap()
+            .map_err(internal)?
             .iter()
             .find(|o| o.id == id)
             .cloned())
     }
     async fn code_exists(&self, code: &str) -> ApiResult<bool> {
-        Ok(self.objects.read().unwrap().iter().any(|o| o.code == code))
+        let objects = self.objects.read().map_err(internal)?;
+        Ok(objects.iter().any(|o| o.code == code))
     }
     async fn codes_with_prefix(&self, prefix: &str) -> ApiResult<Vec<String>> {
         Ok(self
             .objects
             .read()
-            .unwrap()
+            .map_err(internal)?
             .iter()
             .map(|o| o.code.clone())
             .filter(|c| c.starts_with(prefix))
             .collect())
     }
     async fn insert(&self, obj: RegistryObject) -> ApiResult<()> {
-        self.objects.write().unwrap().push(obj);
+        self.objects.write().map_err(internal)?.push(obj);
         Ok(())
     }
     async fn save(&self, obj: RegistryObject) -> ApiResult<()> {
-        let mut g = self.objects.write().unwrap();
+        let mut g = self.objects.write().map_err(internal)?;
         match g.iter_mut().find(|o| o.id == obj.id) {
             Some(slot) => *slot = obj,
             None => g.push(obj),
@@ -1159,7 +1162,7 @@ impl ObjectRepo for MemCatalog {
     }
 
     async fn delete_object(&self, id: Uuid) -> ApiResult<bool> {
-        let mut g = self.objects.write().unwrap();
+        let mut g = self.objects.write().map_err(internal)?;
         let before = g.len();
         g.retain(|o| o.id != id);
         Ok(g.len() != before)
@@ -1169,7 +1172,7 @@ impl ObjectRepo for MemCatalog {
 #[async_trait]
 impl ChangeRequestRepo for MemCatalog {
     async fn create_request(&self, req: ChangeRequest) -> ApiResult<ChangeRequest> {
-        self.requests.write().unwrap().push(req.clone());
+        self.requests.write().map_err(internal)?.push(req.clone());
         Ok(req)
     }
 
@@ -1177,7 +1180,7 @@ impl ChangeRequestRepo for MemCatalog {
         Ok(self
             .requests
             .read()
-            .unwrap()
+            .map_err(internal)?
             .iter()
             .rev()
             .filter(|r| r.object_id == object_id)
@@ -1189,7 +1192,7 @@ impl ChangeRequestRepo for MemCatalog {
         Ok(self
             .requests
             .read()
-            .unwrap()
+            .map_err(internal)?
             .iter()
             .rev()
             .filter(|r| r.status == ChangeRequestStatus::Open)
@@ -1201,7 +1204,7 @@ impl ChangeRequestRepo for MemCatalog {
         Ok(self
             .requests
             .read()
-            .unwrap()
+            .map_err(internal)?
             .iter()
             .find(|r| r.id == id)
             .cloned())
@@ -1214,7 +1217,7 @@ impl ChangeRequestRepo for MemCatalog {
         decided_by: &str,
         note: Option<&str>,
     ) -> ApiResult<Option<ChangeRequest>> {
-        let mut g = self.requests.write().unwrap();
+        let mut g = self.requests.write().map_err(internal)?;
         let Some(r) = g.iter_mut().find(|r| r.id == id) else {
             return Ok(None);
         };
@@ -1231,14 +1234,14 @@ impl ChangeRequestRepo for MemCatalog {
 #[async_trait]
 impl AccessRepo for MemCatalog {
     async fn list_all_access(&self) -> ApiResult<Vec<(Uuid, ObjectAccessGrant)>> {
-        Ok(self.access.read().unwrap().clone())
+        Ok(self.access.read().map_err(internal)?.clone())
     }
 
     async fn list_object_access(&self, object_id: Uuid) -> ApiResult<Vec<ObjectAccessGrant>> {
         Ok(self
             .access
             .read()
-            .unwrap()
+            .map_err(internal)?
             .iter()
             .filter(|(oid, _)| *oid == object_id)
             .map(|(_, g)| g.clone())
@@ -1250,7 +1253,7 @@ impl AccessRepo for MemCatalog {
         username: &str,
         granted_by: &str,
     ) -> ApiResult<()> {
-        let mut g = self.access.write().unwrap();
+        let mut g = self.access.write().map_err(internal)?;
         if g.iter()
             .any(|(oid, x)| *oid == object_id && x.username == username)
         {
@@ -1269,7 +1272,7 @@ impl AccessRepo for MemCatalog {
     async fn reassign_identity(&self, from: &str, to: &str) -> ApiResult<u64> {
         let mut changed = 0u64;
         {
-            let mut objs = self.objects.write().unwrap();
+            let mut objs = self.objects.write().map_err(internal)?;
             for o in objs.iter_mut() {
                 let mut touched = false;
                 for v in &mut o.versions {
@@ -1294,7 +1297,7 @@ impl AccessRepo for MemCatalog {
             }
         }
         {
-            let mut acc = self.access.write().unwrap();
+            let mut acc = self.access.write().map_err(internal)?;
             // dedup: если у `to` уже есть доступ к объекту — грант `from` отбрасываем.
             let to_objs: std::collections::HashSet<Uuid> = acc
                 .iter()
@@ -1312,7 +1315,7 @@ impl AccessRepo for MemCatalog {
     }
 
     async fn revoke_object_access(&self, object_id: Uuid, username: &str) -> ApiResult<bool> {
-        let mut g = self.access.write().unwrap();
+        let mut g = self.access.write().map_err(internal)?;
         let before = g.len();
         g.retain(|(oid, x)| !(*oid == object_id && x.username == username));
         Ok(g.len() != before)
@@ -1320,9 +1323,6 @@ impl AccessRepo for MemCatalog {
 }
 
 /// Зарегистрировать порты каталога под выбранное хранилище.
-///
-/// Здесь же наполняются демо-данные: пустой каталог — это состояние каталога,
-/// и знать про него должен он, а не хост.
 pub async fn provide(
     storage: &Storage,
     platform: &mut svod_kernel::platform::Platform,
@@ -1347,7 +1347,7 @@ pub async fn provide(
         Storage::Memory { seed_demo } => {
             let s = Arc::new(MemCatalog::default());
             if *seed_demo {
-                *s.objects.write().unwrap() = crate::seed::seed();
+                *s.objects.write().map_err(internal)? = crate::seed::seed();
             }
             platform.provide::<dyn ObjectRepo>(s.clone());
             platform.provide::<dyn ChangeRequestRepo>(s.clone());
