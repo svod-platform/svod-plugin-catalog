@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{mutate, next_label, push_audit, push_version_audit, today};
+use super::{VersionOutput, mutate, next_label, push_audit, push_version_audit, today};
 use crate::access;
 use crate::dto::{ActionRequest, UpdateVersionRequest};
 use crate::lifecycle::{self, VersionAction, is_editable};
@@ -47,9 +47,9 @@ pub async fn create_version(
         super::require_modify_access(obj, &user, &granted, &cx.schema)?;
         let base = obj
             .published_version()
-            .cloned()
-            .or_else(|| obj.versions.last().cloned())
+            .or_else(|| obj.versions.last())
             .ok_or(AppError::NotFound)?;
+        let base_label = base.version_label.clone();
         let now = today();
         let mut v = base.clone();
         v.id = Uuid::new_v4();
@@ -60,9 +60,13 @@ pub async fn create_version(
         v.created_at = now;
         v.published_at = None;
         v.archived_at = None;
-        v.notes = vec![];
-        for a in v.artifacts.iter_mut() {
-            a.id = Uuid::new_v4();
+        v.notes.clear();
+        if cx.extension_enabled::<crate::CatalogArtifactsPlugin>() {
+            for a in &mut v.artifacts {
+                a.id = Uuid::new_v4();
+            }
+        } else {
+            v.artifacts.clear();
         }
         let label = v.version_label.clone();
         obj.versions.push(v.clone());
@@ -70,7 +74,7 @@ pub async fn create_version(
             obj,
             format!("Создание версии {}", label),
             &user,
-            Some(format!("на основе {}", base.version_label)),
+            Some(format!("на основе {base_label}")),
         );
         Ok((StatusCode::CREATED, Json(v)))
     })
@@ -138,7 +142,11 @@ pub async fn get_version(
         .into_iter()
         .find(|v| v.id == vid)
         .ok_or(AppError::NotFound)?;
-    v.artifacts = access::visible_artifacts(&v, &user, full);
+    let output = VersionOutput::for_context(&cx);
+    if output.artifacts && !full {
+        v.artifacts.retain(|a| access::can_see(&user, a.visibility));
+    }
+    output.redact_version(&mut v);
     Ok(Json(v))
 }
 
@@ -245,7 +253,9 @@ pub async fn update_version(
             crate::audit_diff::render(&changes),
             Some(vid),
         );
-        Ok(Json(obj.version(vid).ok_or(AppError::NotFound)?.clone()))
+        let mut version = obj.version(vid).ok_or(AppError::NotFound)?.clone();
+        VersionOutput::for_context(&cx).redact_version(&mut version);
+        Ok(Json(version))
     })
     .await
 }
@@ -267,6 +277,10 @@ pub async fn version_action(
     Path((id, vid)): Path<(Uuid, Uuid)>,
     Json(req): Json<ActionRequest>,
 ) -> ApiResult<Json<CardVersion>> {
+    if !cx.extension_enabled::<crate::CatalogModerationPlugin>() {
+        return Err(AppError::NotFound);
+    }
+    let output = VersionOutput::for_context(&cx);
     let action = req.action;
     let s = lifecycle::spec(action);
     let granted = super::delegated_users(&cx, id).await;
@@ -287,6 +301,11 @@ pub async fn version_action(
             if !s.caps.iter().any(|c| user.can(c)) {
                 return Err(AppError::Forbidden);
             }
+            if action == VersionAction::Restore && v.published_at.is_none() {
+                return Err(AppError::Conflict(
+                    "Восстановить публикацию можно только для ранее опубликованной версии".into(),
+                ));
+            }
             if s.requires_validation {
                 let sc = &cx.schema;
                 let miss = lifecycle::missing_required_fields(sc, otype, bilingual, v);
@@ -295,7 +314,8 @@ pub async fn version_action(
                 }
             }
         }
-        // 2. Замечание для возврата на доработку
+        // Причину возврата сохраняем и без расширения замечаний.
+        let mut detail = format!("{} → {}", from_status.label(), s.to.label());
         if s.requires_note {
             let note = req
                 .note
@@ -304,16 +324,21 @@ pub async fn version_action(
                 .ok_or_else(|| {
                     AppError::BadRequest("Для возврата на доработку требуется замечание".into())
                 })?;
-            let v = obj.version_mut(vid).ok_or(AppError::NotFound)?;
-            v.notes.push(ReviewNote {
-                id: Uuid::new_v4(),
-                section: note.section.clone(),
-                field: None,
-                body: note.body.clone(),
-                state: NoteState::Open,
-                created_by: user.sub.clone(),
-                created_at: super::now_str(),
-            });
+            if output.notes {
+                let v = obj.version_mut(vid).ok_or(AppError::NotFound)?;
+                v.notes.push(ReviewNote {
+                    id: Uuid::new_v4(),
+                    section: note.section.clone(),
+                    field: None,
+                    body: note.body.clone(),
+                    state: NoteState::Open,
+                    created_by: user.sub.clone(),
+                    created_at: super::now_str(),
+                });
+            } else {
+                detail.push_str(": ");
+                detail.push_str(&note.body);
+            }
         }
         // 3. Побочные эффекты публикации/снятия с публикации на уровне объекта
         let now = today();
@@ -354,13 +379,14 @@ pub async fn version_action(
             v.status = s.to;
         }
         // 5. Аудит + событие (live-updates) с персональной адресацией
-        let version = obj.version(vid).ok_or(AppError::NotFound)?.clone();
-        push_audit(
-            obj,
-            format!("{} — версия {}", s.label, version.version_label),
-            &user,
-            Some(format!("{} → {}", from_status.label(), s.to.label())),
-        );
+        let mut version = obj.version(vid).ok_or(AppError::NotFound)?.clone();
+        output.redact_version(&mut version);
+        let audit_action = format!("{} — версия {}", s.label, version.version_label);
+        if s.requires_note && !output.notes {
+            push_version_audit(obj, audit_action, &user, Some(detail), Some(vid));
+        } else {
+            push_audit(obj, audit_action, &user, Some(detail));
+        }
 
         // авторы объекта (для уведомлений о смене статуса их карточки)
         let mut authors: Vec<String> = obj.versions.iter().map(|v| v.created_by.clone()).collect();

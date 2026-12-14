@@ -26,6 +26,7 @@ pub async fn moderation_queue(
         return Ok(Json(vec![]));
     }
     let all = cx.objects.list().await?;
+    let output = super::VersionOutput::for_context(&cx);
     let mut items = Vec::new();
     for o in &all {
         if !access::object_visible(o, &user, &cx.schema) {
@@ -33,9 +34,11 @@ pub async fn moderation_queue(
         }
         for v in &o.versions {
             if matches!(v.status, VersionStatus::Submitted | VersionStatus::InReview) {
+                let mut version = v.clone();
+                output.redact_version(&mut version);
                 items.push(ModerationItem {
                     object: ObjectSummary::of(o, &cx.schema),
-                    version: v.clone(),
+                    version,
                 });
             }
         }

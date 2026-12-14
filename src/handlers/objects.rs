@@ -7,7 +7,7 @@ use axum::{
 };
 use uuid::Uuid;
 
-use super::{mutate, push_audit, today, view_for_user};
+use super::{VersionOutput, mutate, push_audit, today, view_for_user};
 use crate::access;
 use crate::dto::{
     CatalogListQuery, CatalogPage, CreateObjectRequest, ListQuery, ObjectSummary,
@@ -158,6 +158,16 @@ pub async fn create_object(
     };
     push_audit(&mut obj, "Создание объекта".into(), &user, None);
     cx.objects.insert(obj.clone()).await?;
+    if let Err(error) = crate::OBJECT_CREATED
+        .emit(
+            &cx.platform,
+            Some(obj.id.to_string()),
+            serde_json::json!({"objectId": obj.id}),
+        )
+        .await
+    {
+        tracing::error!(%error, "Не удалось опубликовать object.created");
+    }
     svod_kernel::events::publish(
         &cx.platform,
         svod_kernel::events::Event::broadcast(
@@ -187,7 +197,7 @@ pub async fn get_object(
     if !access::object_visible(&obj, &user, &cx.schema) {
         return Err(AppError::Forbidden);
     }
-    let mut view = view_for_user(&obj, &user, &cx.schema);
+    let mut view = view_for_user(&obj, &user, &cx);
     super::resolve_names(&mut view, &cx.platform).await;
     Ok(Json(view))
 }
@@ -291,7 +301,7 @@ pub async fn update_object(
         } else {
             push_audit(obj, "Изменение карточки объекта".into(), &user, None);
         }
-        Ok(Json(obj.clone()))
+        Ok(Json(VersionOutput::for_context(&cx).object(obj)))
     })
     .await
 }
@@ -316,7 +326,7 @@ pub async fn archive_object(
             obj.archived_at = Some(now);
             push_audit(obj, "Архивирование объекта".into(), &user, None);
         }
-        Ok(Json(obj.clone()))
+        Ok(Json(VersionOutput::for_context(&cx).object(obj)))
     })
     .await
 }
@@ -340,7 +350,7 @@ pub async fn unarchive_object(
             obj.archived_at = None;
             push_audit(obj, "Восстановление объекта из архива".into(), &user, None);
         }
-        Ok(Json(obj.clone()))
+        Ok(Json(VersionOutput::for_context(&cx).object(obj)))
     })
     .await
 }
