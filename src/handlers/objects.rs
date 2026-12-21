@@ -5,7 +5,6 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
 };
-use chrono::Datelike;
 use uuid::Uuid;
 
 use super::{mutate, push_audit, today, view_for_user};
@@ -65,7 +64,7 @@ pub async fn list_catalog_objects(
 async fn generate_object_code(
     cx: &CatalogCtx,
     object_type: &ObjectType,
-    year: i32,
+    year: i16,
 ) -> ApiResult<String> {
     let prefix = cx
         .schema

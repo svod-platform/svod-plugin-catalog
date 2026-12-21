@@ -2,7 +2,7 @@
 //! оболочки продукта: он же наполняет ими пустое хранилище при старте
 //! (`Plugin::provide_ports`).
 use crate::store::*;
-use chrono::NaiveDate;
+use jiff::civil::date as d;
 use svod_kernel::domain::models::Translations;
 use uuid::Uuid;
 
@@ -13,10 +13,6 @@ fn json_map(v: serde_json::Value) -> serde_json::Map<String, serde_json::Value> 
         serde_json::Value::Object(m) => m,
         _ => serde_json::Map::new(),
     }
-}
-
-fn d(y: i32, m: u32, day: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(y, m, day).unwrap()
 }
 
 /// Английские переводы полей для двуязычного демо-объекта.

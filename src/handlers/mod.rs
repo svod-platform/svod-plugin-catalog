@@ -10,29 +10,19 @@ pub mod requests;
 pub mod versions;
 
 use crate::CatalogCtx;
-use chrono::{Local, NaiveDate};
+use jiff::civil::Date;
 use svod_kernel::domain::schema::ObjectSchema;
 use uuid::Uuid;
 
 use crate::access as acl;
 
 use crate::store::{AuditEvent, CardVersion, RegistryObject};
+use svod_kernel::datetime::{now_str, server_now};
 use svod_kernel::domain::access::AuthUser;
 use svod_kernel::error::{ApiResult, AppError};
 
-pub(crate) fn today() -> NaiveDate {
-    Local::now().date_naive()
-}
-
-/// Момент времени для меток домена — RFC 3339 со смещением.
-///
-/// Раньше здесь формировалась ГОТОВАЯ строка вида «03.08.2026, 13:29:04» в
-/// поясе сервера. Контейнер живёт в UTC, поэтому в интерфейсе все видели время
-/// на три часа раньше московского, и починить это на клиенте было нечем:
-/// в строке не было пояса. Теперь отдаём момент, а показывает его клиент — в
-/// поясе того, кто смотрит.
-pub(crate) fn now_str() -> String {
-    Local::now().to_rfc3339()
+pub(crate) fn today() -> Date {
+    server_now().date()
 }
 
 /// Гейт на изменение объекта: модератор/админ (staff), владелец (`access::owns`)

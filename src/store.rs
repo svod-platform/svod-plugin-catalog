@@ -5,7 +5,7 @@
 //! регистрирует хост в реестре служб (`Platform`), плагин достаёт её по типу.
 
 use async_trait::async_trait;
-use chrono::NaiveDate;
+use jiff::civil::{Date, date};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -185,11 +185,14 @@ pub struct CardVersion {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub created_by_name: Option<String>,
-    pub created_at: NaiveDate,
+    #[schema(value_type = String, format = Date)]
+    pub created_at: Date,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub published_at: Option<NaiveDate>,
+    #[schema(value_type = Option<String>, format = Date)]
+    pub published_at: Option<Date>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub archived_at: Option<NaiveDate>,
+    #[schema(value_type = Option<String>, format = Date)]
+    pub archived_at: Option<Date>,
     pub artifacts: Vec<VersionArtifact>,
     pub notes: Vec<ReviewNote>,
     /// ПРОДУКТОВЫЕ поля версии (фаза 4, шаг 7): карта camelCase-имя → значение.
@@ -227,10 +230,13 @@ pub struct RegistryObject {
     pub translations: Translations,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_published_version_id: Option<Uuid>,
-    pub created_at: NaiveDate,
-    pub updated_at: NaiveDate,
+    #[schema(value_type = String, format = Date)]
+    pub created_at: Date,
+    #[schema(value_type = String, format = Date)]
+    pub updated_at: Date,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub archived_at: Option<NaiveDate>,
+    #[schema(value_type = Option<String>, format = Date)]
+    pub archived_at: Option<Date>,
     pub versions: Vec<CardVersion>,
     pub audit: Vec<AuditEvent>,
 }
@@ -482,7 +488,7 @@ impl Default for CardVersion {
             based_on_version_id: None,
             translations: Translations::default(),
             created_by: String::new(),
-            created_at: NaiveDate::from_ymd_opt(1970, 1, 1).expect("эпоха 1970-01-01 валидна"),
+            created_at: date(1970, 1, 1),
             published_at: None,
             archived_at: None,
             artifacts: Vec::new(),

@@ -15,8 +15,10 @@ use async_trait::async_trait;
 use diesel::OptionalExtension;
 use diesel::prelude::*;
 use diesel_async::{AsyncConnection, RunQueryDsl};
+use jiff::{Timestamp, civil::Date};
 use uuid::Uuid;
 
+use svod_kernel::datetime::utc_rfc3339;
 use svod_kernel::domain::access::AuthUser;
 use svod_kernel::domain::schema::ObjectSchema;
 use svod_kernel::error::ApiResult;
@@ -153,9 +155,9 @@ struct ObjRow {
     visibility: String,
     short_description: String,
     current_published_version_id: Option<Uuid>,
-    created_at: chrono::NaiveDate,
-    updated_at: chrono::NaiveDate,
-    archived_at: Option<chrono::NaiveDate>,
+    created_at: Date,
+    updated_at: Date,
+    archived_at: Option<Date>,
     bilingual: bool,
     translations: serde_json::Value,
     campus: Option<String>,
@@ -172,9 +174,9 @@ struct VerRow {
     visibility: String,
     based_on_version_id: Option<Uuid>,
     created_by: String,
-    created_at: chrono::NaiveDate,
-    published_at: Option<chrono::NaiveDate>,
-    archived_at: Option<chrono::NaiveDate>,
+    created_at: Date,
+    published_at: Option<Date>,
+    archived_at: Option<Date>,
     translations: serde_json::Value,
     /// Обобщённое хранилище продуктовых полей версии (camelCase → значение), фаза 4
     /// шаг 5. Единственный источник продуктовых полей: пишется [`version_data`] из
@@ -240,7 +242,7 @@ struct AccessRow {
     object_id: Uuid,
     username: String,
     granted_by: String,
-    granted_at: chrono::DateTime<chrono::Utc>,
+    granted_at: Timestamp,
 }
 
 /// Строка запроса на изменение.
@@ -255,15 +257,10 @@ struct ReqRow {
     reason: String,
     status: String,
     requested_by: String,
-    requested_at: chrono::DateTime<chrono::Utc>,
+    requested_at: Timestamp,
     decided_by: Option<String>,
-    decided_at: Option<chrono::DateTime<chrono::Utc>>,
+    decided_at: Option<Timestamp>,
     decision_note: Option<String>,
-}
-
-/// Момент времени — RFC 3339, показывает его клиент в поясе пользователя.
-fn stamp(t: chrono::DateTime<chrono::Utc>) -> String {
-    t.to_rfc3339()
 }
 
 fn to_request(r: ReqRow) -> ApiResult<ChangeRequest> {
@@ -281,9 +278,9 @@ fn to_request(r: ReqRow) -> ApiResult<ChangeRequest> {
         reason: r.reason,
         status: dec(&r.status)?,
         requested_by: r.requested_by,
-        requested_at: stamp(r.requested_at),
+        requested_at: utc_rfc3339(r.requested_at),
         decided_by: r.decided_by,
-        decided_at: r.decided_at.map(stamp),
+        decided_at: r.decided_at.map(utc_rfc3339),
         decision_note: r.decision_note,
     })
 }
@@ -968,7 +965,7 @@ impl ChangeRequestRepo for PgCatalog {
             .set((
                 change_requests::status.eq(enc(&status)),
                 change_requests::decided_by.eq(Some(decided_by)),
-                change_requests::decided_at.eq(Some(chrono::Utc::now())),
+                change_requests::decided_at.eq(Some(Timestamp::now())),
                 change_requests::decision_note.eq(note),
             ))
             .returning(ReqRow::as_select())
@@ -998,7 +995,7 @@ impl AccessRepo for PgCatalog {
                     ObjectAccessGrant {
                         username: r.username,
                         granted_by: r.granted_by,
-                        granted_at: r.granted_at.to_rfc3339(),
+                        granted_at: utc_rfc3339(r.granted_at),
                     },
                 )
             })
@@ -1019,7 +1016,7 @@ impl AccessRepo for PgCatalog {
             .map(|r| ObjectAccessGrant {
                 username: r.username,
                 granted_by: r.granted_by,
-                granted_at: r.granted_at.to_rfc3339(),
+                granted_at: utc_rfc3339(r.granted_at),
             })
             .collect())
     }
@@ -1225,7 +1222,7 @@ impl ChangeRequestRepo for MemCatalog {
         r.decided_by = Some(decided_by.to_string());
         // Формат тот же, что у Postgres-реализации: иначе conformance-набор
         // ловил бы расхождение там, где его нет по смыслу.
-        r.decided_at = Some(chrono::Utc::now().to_rfc3339());
+        r.decided_at = Some(utc_rfc3339(Timestamp::now()));
         r.decision_note = note.map(str::to_string);
         Ok(Some(r.clone()))
     }
@@ -1264,7 +1261,7 @@ impl AccessRepo for MemCatalog {
             ObjectAccessGrant {
                 username: username.to_string(),
                 granted_by: granted_by.to_string(),
-                granted_at: chrono::Utc::now().to_rfc3339(),
+                granted_at: utc_rfc3339(Timestamp::now()),
             },
         ));
         Ok(())
