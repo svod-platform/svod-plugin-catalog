@@ -8,7 +8,7 @@
 //! Агрегат (объект + его версии + артефакты + замечания + аудит) пишется и
 //! перечитывается целиком — это одна область согласованности, и разносить её
 //! между плагинами нельзя.
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
 use async_trait::async_trait;
@@ -27,10 +27,12 @@ use svod_kernel::storage::{
 };
 use svod_kernel::suggestions::Suggestions;
 
+use crate::access::{self, ObjectAccess};
 use crate::dto::CatalogPage;
 use crate::store::{
     AccessRepo, AuditEvent, CardVersion, ChangeRequest, ChangeRequestRepo, ChangeRequestStatus,
     ObjectAccessGrant, ObjectList, ObjectRepo, RegistryObject, ReviewNote, VersionArtifact,
+    Visibility,
 };
 
 mod suggestions;
@@ -186,10 +188,11 @@ struct VerRow {
     data: serde_json::Value,
 }
 
-// Объект, версия, метка, видимость, автор и значения владельческих полей.
+// Объект, версия, метка, статус, видимость, автор и значения владельческих полей.
 type SummaryVersionRow = (
     Uuid,
     Uuid,
+    String,
     String,
     String,
     String,
@@ -712,14 +715,34 @@ impl ObjectRepo for PgCatalog {
         schema: &ObjectSchema,
         list: ObjectList<'_>,
     ) -> ApiResult<CatalogPage> {
-        use diesel::sql_types::{Array, Jsonb, Nullable, Text};
+        use diesel::dsl::sql;
+        use diesel::sql_types::{Array, Bool, Jsonb, Nullable, Text};
 
         let show_archived = list.show_archived(user);
         let owner_fields = schema.owner_fields();
+        let staff = access::is_staff(user);
+        let login = access::delegation_login(user);
+        let visible_grades = [
+            Visibility::Public,
+            Visibility::Authenticated,
+            Visibility::InternalRestricted,
+            Visibility::AuthorAdminOnly,
+        ]
+        .iter()
+        .filter(|&&v| access::can_see(user, v))
+        .map(enc)
+        .collect::<ApiResult<Vec<_>>>()?;
+        let granted = || {
+            sql::<Bool>(
+                "EXISTS (SELECT 1 FROM object_access \
+                 WHERE object_access.object_id = registry_objects.id AND object_access.username = ",
+            )
+            .bind::<Nullable<Text>, _>(login)
+            .sql(")")
+        };
         let (objs, vers) = {
             let mut conn = self.pool.get().await.map_err(internal)?;
-            // Объекты и версии должны быть из одного снимка: публикация меняет
-            // ссылку на версию и саму версию одной транзакцией.
+            // Объекты, версии и гранты читаются из одного снимка.
             conn.build_transaction()
                 .repeatable_read()
                 .read_only()
@@ -728,12 +751,45 @@ impl ObjectRepo for PgCatalog {
                     if !show_archived {
                         query = query.filter(registry_objects::archived_at.is_null());
                     }
-                    let objs: Vec<ObjRow> = query.select(ObjRow::as_select()).load(conn).await?;
+                    // Отсекаем невидимые карточки сразу: поиск, сортировка, фасеты
+                    // и страницы ниже работают только с разрешённым набором.
+                    if !staff {
+                        let published = sql::<Bool>(
+                            "EXISTS (SELECT 1 FROM card_versions AS published \
+                             WHERE published.object_id = registry_objects.id \
+                             AND published.id = registry_objects.current_published_version_id \
+                             AND published.visibility = ANY(",
+                        )
+                        .bind::<Array<Text>, _>(&visible_grades)
+                        .sql("))");
+                        if user.is_guest() {
+                            query = query.filter(published);
+                        } else {
+                            let name_matches = !user.name.trim().is_empty();
+                            let owned = sql::<Bool>("((")
+                                .bind::<Bool, _>(name_matches)
+                                .sql(" AND registry_objects.owner = ")
+                                .bind::<Text, _>(user.name.as_str())
+                                .sql(") OR EXISTS (SELECT 1 FROM card_versions AS owned \
+                                      WHERE owned.object_id = registry_objects.id AND (owned.created_by = ")
+                                .bind::<Text, _>(user.sub.as_str())
+                                .sql(" OR (")
+                                .bind::<Bool, _>(name_matches)
+                                .sql(" AND EXISTS (SELECT 1 FROM unnest(")
+                                .bind::<Array<Text>, _>(owner_fields.as_slice())
+                                .sql(") AS fields(field) WHERE owned.data -> fields.field = to_jsonb(")
+                                .bind::<Text, _>(user.name.as_str())
+                                .sql("::text))))))");
+                            query = query.filter(published.or(owned).or(granted()));
+                        }
+                    }
+                    let objs: Vec<(ObjRow, bool)> =
+                        query.select((ObjRow::as_select(), granted())).load(conn).await?;
                     if objs.is_empty() {
                         return Ok((objs, Vec::new()));
                     }
-                    let ids: Vec<_> = objs.iter().map(|o| o.id).collect();
-                    let owners = diesel::dsl::sql::<Array<Nullable<Jsonb>>>(
+                    let ids: Vec<_> = objs.iter().map(|(o, _)| o.id).collect();
+                    let owners = sql::<Array<Nullable<Jsonb>>>(
                         "ARRAY(SELECT card_versions.data -> field FROM unnest(",
                     )
                     .bind::<Array<Text>, _>(owner_fields.as_slice())
@@ -744,6 +800,7 @@ impl ObjectRepo for PgCatalog {
                             card_versions::object_id,
                             card_versions::id,
                             card_versions::version_label,
+                            card_versions::status,
                             card_versions::visibility,
                             card_versions::created_by,
                             owners,
@@ -760,7 +817,7 @@ impl ObjectRepo for PgCatalog {
         // Неполные агрегаты остаются внутри этого метода. Они содержат только
         // данные для проверки доступа и построения ObjectSummary.
         let mut versions: HashMap<Uuid, Vec<CardVersion>> = HashMap::new();
-        for (object_id, id, version_label, visibility, created_by, owners) in vers {
+        for (object_id, id, version_label, status, visibility, created_by, owners) in vers {
             let data = owner_fields
                 .iter()
                 .zip(owners)
@@ -772,6 +829,7 @@ impl ObjectRepo for PgCatalog {
             versions.entry(object_id).or_default().push(CardVersion {
                 id,
                 version_label,
+                status: dec(&status)?,
                 visibility: dec(&visibility)?,
                 created_by,
                 data,
@@ -780,12 +838,14 @@ impl ObjectRepo for PgCatalog {
         }
         let objects = objs
             .into_iter()
-            .map(|o| {
+            .map(|(o, granted)| {
                 let versions = versions.remove(&o.id).unwrap_or_default();
-                assemble_object(o, versions, Vec::new())
+                let obj = assemble_object(o, versions, Vec::new())?;
+                let access = ObjectAccess::for_user(&obj, user, schema, || granted);
+                Ok((obj, access))
             })
             .collect::<ApiResult<Vec<_>>>()?;
-        list.read(&objects, user, schema)
+        list.read(objects.iter().map(|(o, access)| (o, *access)), user, schema)
     }
 
     async fn get(&self, id: Uuid) -> ApiResult<Option<RegistryObject>> {
@@ -980,6 +1040,16 @@ impl ChangeRequestRepo for PgCatalog {
 
 #[async_trait]
 impl AccessRepo for PgCatalog {
+    async fn has_object_access(&self, object_id: Uuid, login: &str) -> ApiResult<bool> {
+        let mut conn = self.pool.get().await.map_err(internal)?;
+        diesel::select(diesel::dsl::exists(
+            object_access::table.find((object_id, login)),
+        ))
+        .get_result(&mut *conn)
+        .await
+        .map_err(internal)
+    }
+
     async fn list_all_access(&self) -> ApiResult<Vec<(Uuid, ObjectAccessGrant)>> {
         let mut conn = self.pool.get().await.map_err(internal)?;
         let rows: Vec<AccessRow> = object_access::table
@@ -1123,7 +1193,21 @@ impl ObjectRepo for MemCatalog {
         list: ObjectList<'_>,
     ) -> ApiResult<CatalogPage> {
         let objects = self.objects.read().map_err(internal)?;
-        list.read(&objects, user, schema)
+        let grants = self.access.read().map_err(internal)?;
+        let delegated: HashSet<_> = grants
+            .iter()
+            .filter(|(_, grant)| !user.is_guest() && grant.username == user.sub)
+            .map(|(id, _)| *id)
+            .collect();
+        list.read(
+            objects.iter().map(|object| {
+                let access =
+                    ObjectAccess::for_user(object, user, schema, || delegated.contains(&object.id));
+                (object, access)
+            }),
+            user,
+            schema,
+        )
     }
     async fn get(&self, id: Uuid) -> ApiResult<Option<RegistryObject>> {
         Ok(self
@@ -1233,6 +1317,15 @@ impl ChangeRequestRepo for MemCatalog {
 
 #[async_trait]
 impl AccessRepo for MemCatalog {
+    async fn has_object_access(&self, object_id: Uuid, login: &str) -> ApiResult<bool> {
+        Ok(self
+            .access
+            .read()
+            .map_err(internal)?
+            .iter()
+            .any(|(id, grant)| *id == object_id && grant.username == login))
+    }
+
     async fn list_all_access(&self) -> ApiResult<Vec<(Uuid, ObjectAccessGrant)>> {
         Ok(self.access.read().map_err(internal)?.clone())
     }

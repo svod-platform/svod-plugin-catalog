@@ -382,6 +382,8 @@ pub trait ChangeRequestRepo: Send + Sync {
 
 #[async_trait]
 pub trait AccessRepo: Send + Sync {
+    /// Есть ли персональный грант для конкретного логина.
+    async fn has_object_access(&self, object_id: Uuid, login: &str) -> ApiResult<bool>;
     /// Гранты персонального доступа объекта (свежие сначала).
     async fn list_object_access(&self, object_id: Uuid) -> ApiResult<Vec<ObjectAccessGrant>>;
     /// Все гранты сразу — для сводки в администрировании.

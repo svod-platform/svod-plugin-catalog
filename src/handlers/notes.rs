@@ -7,7 +7,7 @@ use axum::{
 };
 use uuid::Uuid;
 
-use super::{mutate, now_str, push_audit};
+use super::{mutate, mutate_with_access, now_str, push_audit};
 use crate::dto::CreateNoteRequest;
 use crate::store::{NoteState, ReviewNote};
 use svod_kernel::error::{ApiResult, AppError};
@@ -74,9 +74,10 @@ pub async fn resolve_note(
     if !user.can(crate::caps::CREATE) {
         return Err(AppError::Forbidden);
     }
-    let granted = super::delegated_users(&cx, id).await;
-    mutate(&cx, id, |obj| {
-        super::require_modify_access(obj, &user, &granted, &cx.schema)?;
+    mutate_with_access(&cx, id, &user, |obj, access| {
+        obj.version(vid)
+            .filter(|v| access.can_read_version(obj, &user, v))
+            .ok_or(AppError::NotFound)?;
         let (note, label);
         {
             let v = obj.version_mut(vid).ok_or(AppError::NotFound)?;

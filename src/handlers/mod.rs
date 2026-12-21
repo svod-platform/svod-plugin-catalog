@@ -11,10 +11,9 @@ pub mod versions;
 
 use crate::CatalogCtx;
 use jiff::civil::Date;
-use svod_kernel::domain::schema::ObjectSchema;
 use uuid::Uuid;
 
-use crate::access as acl;
+use crate::access::{self as acl, ObjectAccess};
 
 use crate::store::{AuditEvent, CardVersion, RegistryObject};
 use svod_kernel::datetime::{now_str, server_now};
@@ -25,31 +24,39 @@ pub(crate) fn today() -> Date {
     server_now().date()
 }
 
-/// Гейт на изменение объекта: модератор/админ (staff), владелец (`access::owns`)
-/// или пользователь с выданным персональным доступом (`granted` — логины из
-/// `object_access`).
-pub(crate) fn require_modify_access(
-    obj: &RegistryObject,
+pub(crate) async fn load_visible_object(
+    cx: &CatalogCtx,
+    id: Uuid,
     user: &AuthUser,
-    granted: &[String],
-    schema: &ObjectSchema,
-) -> ApiResult<()> {
-    if acl::full_access(obj, user, schema) || granted.iter().any(|u| u == &user.sub) {
-        Ok(())
-    } else {
-        Err(AppError::Forbidden)
+) -> ApiResult<(RegistryObject, ObjectAccess)> {
+    let obj = cx.objects.get(id).await?.ok_or(AppError::NotFound)?;
+    let access = match ObjectAccess::for_user(&obj, user, &cx.schema, || false) {
+        ObjectAccess::Full => ObjectAccess::Full,
+        base => match acl::delegation_login(user) {
+            Some(login) if cx.grants.has_object_access(id, login).await? => ObjectAccess::Delegated,
+            _ => base,
+        },
+    };
+    if !access.can_read() {
+        return Err(AppError::Forbidden);
     }
+    Ok((obj, access))
 }
 
-/// Логины с выданным персональным доступом к объекту (для гейта). Best-effort.
-pub(crate) async fn delegated_users(cx: &CatalogCtx, id: Uuid) -> Vec<String> {
-    cx.grants
-        .list_object_access(id)
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|g| g.username)
-        .collect()
+/// Проверка права на рабочую карточку не подменяет проверки роли в обработчиках.
+pub(crate) async fn mutate_with_access<T>(
+    cx: &CatalogCtx,
+    id: Uuid,
+    user: &AuthUser,
+    f: impl FnOnce(&mut RegistryObject, ObjectAccess) -> ApiResult<T>,
+) -> ApiResult<T> {
+    let (mut obj, access) = load_visible_object(cx, id, user).await?;
+    if !access.can_read_working() {
+        return Err(AppError::Forbidden);
+    }
+    let out = f(&mut obj, access)?;
+    cx.objects.save(obj).await?;
+    Ok(out)
 }
 
 pub(crate) fn push_audit(
@@ -94,12 +101,14 @@ pub(crate) fn push_version_audit(
 /// Само событие остаётся: скрывать факт правки незачем, да и невозможно — он и
 /// так виден по соседним событиям. Скрывается только содержимое: «Назначение:
 /// было → стало» пересказывает поля версии, до которых читателя не допустили.
-pub(crate) fn redact_audit(obj: &mut RegistryObject, user: &AuthUser, schema: &ObjectSchema) {
-    let visible: std::collections::HashSet<Uuid> = acl::visible_versions(obj, user, schema)
+pub(crate) fn redact_audit(obj: &mut RegistryObject, user: &AuthUser, access: ObjectAccess) {
+    let visible: std::collections::HashSet<Uuid> = obj
+        .versions
         .iter()
+        .filter(|version| access.can_read_version(obj, user, version))
         .map(|v| v.id)
         .collect();
-    for e in obj.audit.iter_mut() {
+    for e in &mut obj.audit {
         if e.version_id.is_some_and(|id| !visible.contains(&id)) {
             e.detail = None;
         }
@@ -190,6 +199,20 @@ impl VersionOutput {
         }
     }
 
+    pub(crate) fn redact_for_user(
+        &self,
+        version: &mut CardVersion,
+        user: &AuthUser,
+        access: ObjectAccess,
+    ) {
+        self.redact_version(version);
+        if self.artifacts && access != ObjectAccess::Full {
+            version
+                .artifacts
+                .retain(|a| access.can_read_artifact(user, a));
+        }
+    }
+
     pub(crate) fn object(&self, object: &RegistryObject) -> RegistryObject {
         let mut view = object.clone();
         if !self.artifacts || !self.notes {
@@ -202,23 +225,23 @@ impl VersionOutput {
 }
 
 pub(crate) fn view_for_user(
-    obj: &RegistryObject,
+    mut obj: RegistryObject,
     user: &AuthUser,
     cx: &CatalogCtx,
+    access: ObjectAccess,
 ) -> RegistryObject {
-    let schema = &cx.schema;
-    let full = acl::full_access(obj, user, schema);
     let output = VersionOutput::for_context(cx);
-    let mut copy = obj.clone();
-    copy.versions = acl::visible_versions(obj, user, schema);
-    for v in &mut copy.versions {
-        if output.artifacts && !full {
-            v.artifacts.retain(|a| acl::can_see(user, a.visibility));
+    redact_audit(&mut obj, user, access);
+    if access != ObjectAccess::Full {
+        let mut versions = std::mem::take(&mut obj.versions);
+        versions.retain(|v| access.can_read_version(&obj, user, v));
+        obj.versions = versions;
+        if obj.published_version().is_none() {
+            obj.current_published_version_id = None;
         }
-        output.redact_version(v);
     }
-    // Журнал уезжает вместе с объектом, поэтому чистится здесь же, а не только
-    // в GET .../audit: иначе подробности утекали бы вторым путём.
-    redact_audit(&mut copy, user, schema);
-    copy
+    for v in &mut obj.versions {
+        output.redact_for_user(v, user, access);
+    }
+    obj
 }

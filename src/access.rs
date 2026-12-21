@@ -26,7 +26,7 @@ pub fn can_see(user: &AuthUser, v: Visibility) -> bool {
 }
 
 /// Администратор/модератор видят рабочий контур целиком.
-fn is_staff(user: &AuthUser) -> bool {
+pub(crate) fn is_staff(user: &AuthUser) -> bool {
     user.can(crate::caps::MODERATE)
 }
 
@@ -58,31 +58,63 @@ pub fn full_access(obj: &RegistryObject, user: &AuthUser, schema: &ObjectSchema)
     is_staff(user) || owns(obj, user, schema)
 }
 
-fn has_published_access(obj: &RegistryObject, user: &AuthUser) -> bool {
-    obj.published_version()
-        .map(|v| can_see(user, v.visibility))
-        .unwrap_or(false)
+pub(crate) fn delegation_login(user: &AuthUser) -> Option<&str> {
+    (!user.is_guest() && !user.sub.is_empty()).then_some(user.sub.as_str())
 }
 
-/// Объект виден: модератор/админ — всё; иначе — есть доступная опубликованная
-/// версия ИЛИ пользователь владелец (видит свои неопубликованные).
-pub fn object_visible(obj: &RegistryObject, user: &AuthUser, schema: &ObjectSchema) -> bool {
-    full_access(obj, user, schema) || has_published_access(obj, user)
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ObjectAccess {
+    None,
+    Published,
+    Delegated,
+    Full,
 }
 
-/// Версии, доступные пользователю: владельцу/модератору/админу — все;
-/// прочим — только опубликованная (в пределах уровня видимости).
-pub fn visible_versions(
-    obj: &RegistryObject,
-    user: &AuthUser,
-    schema: &ObjectSchema,
-) -> Vec<CardVersion> {
-    if full_access(obj, user, schema) {
-        return obj.versions.clone();
+impl ObjectAccess {
+    /// Соответствует SQL-предикату в `PgCatalog::list_summaries`.
+    pub fn for_user(
+        obj: &RegistryObject,
+        user: &AuthUser,
+        schema: &ObjectSchema,
+        delegated: impl FnOnce() -> bool,
+    ) -> Self {
+        if full_access(obj, user, schema) {
+            Self::Full
+        } else if delegation_login(user).is_some() && delegated() {
+            Self::Delegated
+        } else if obj
+            .published_version()
+            .is_some_and(|v| can_see(user, v.visibility))
+        {
+            Self::Published
+        } else {
+            Self::None
+        }
     }
-    match obj.published_version() {
-        Some(v) if can_see(user, v.visibility) => vec![v.clone()],
-        _ => vec![],
+
+    pub fn can_read(self) -> bool {
+        self != Self::None
+    }
+
+    pub(crate) fn can_read_working(self) -> bool {
+        matches!(self, Self::Full | Self::Delegated)
+    }
+
+    pub(crate) fn can_read_version(
+        self,
+        obj: &RegistryObject,
+        user: &AuthUser,
+        version: &CardVersion,
+    ) -> bool {
+        self == Self::Full
+            || self == Self::Delegated && crate::lifecycle::is_editable(version.status)
+            || self.can_read()
+                && obj.current_published_version_id == Some(version.id)
+                && can_see(user, version.visibility)
+    }
+
+    pub(crate) fn can_read_artifact(self, user: &AuthUser, artifact: &VersionArtifact) -> bool {
+        self == Self::Full || can_see(user, artifact.visibility)
     }
 }
 

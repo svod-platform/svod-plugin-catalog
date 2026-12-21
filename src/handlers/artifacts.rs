@@ -7,7 +7,7 @@ use axum::{
 };
 use uuid::Uuid;
 
-use super::{mutate, push_audit};
+use super::{load_visible_object, mutate_with_access, push_audit};
 use crate::dto::CreateArtifactRequest;
 use crate::lifecycle::is_editable;
 use crate::store::{ArtifactState, VersionArtifact};
@@ -44,9 +44,7 @@ pub async fn add_artifact(
                 .into(),
         ));
     }
-    let granted = super::delegated_users(&cx, id).await;
-    mutate(&cx, id, |obj| {
-        super::require_modify_access(obj, &user, &granted, &cx.schema)?;
+    mutate_with_access(&cx, id, &user, |obj, _| {
         let label;
         let art;
         {
@@ -95,13 +93,21 @@ pub async fn check_links(
     if !svod_kernel::linkcheck::enabled(&cx.platform) {
         return Err(AppError::Forbidden); // фича выключена (DISABLE_LINK_CHECK)
     }
-    let obj = cx.objects.get(id).await?.ok_or(AppError::NotFound)?;
-    let granted = super::delegated_users(&cx, id).await;
-    super::require_modify_access(&obj, &user, &granted, &cx.schema)?;
-    let v = obj.version(vid).ok_or(AppError::NotFound)?;
+    let (obj, access) = load_visible_object(&cx, id, &user).await?;
+    if !access.can_read_working() {
+        return Err(AppError::Forbidden);
+    }
+    let v = obj
+        .version(vid)
+        .filter(|v| access.can_read_version(&obj, &user, v))
+        .ok_or(AppError::NotFound)?;
 
-    let mut out = Vec::with_capacity(v.artifacts.len());
-    for a in &v.artifacts {
+    let mut out = Vec::new();
+    for a in v
+        .artifacts
+        .iter()
+        .filter(|a| access.can_read_artifact(&user, a))
+    {
         let Some(checker) = cx.platform.get::<dyn svod_kernel::linkcheck::LinkChecker>() else {
             return Err(AppError::NotFound);
         };
@@ -129,9 +135,7 @@ pub async fn delete_artifact(
     if !user.can(crate::caps::CREATE) {
         return Err(AppError::Forbidden);
     }
-    let granted = super::delegated_users(&cx, id).await;
-    mutate(&cx, id, |obj| {
-        super::require_modify_access(obj, &user, &granted, &cx.schema)?;
+    mutate_with_access(&cx, id, &user, |obj, access| {
         let (label, title);
         {
             let v = obj.version_mut(vid).ok_or(AppError::NotFound)?;
@@ -143,7 +147,7 @@ pub async fn delete_artifact(
             let pos = v
                 .artifacts
                 .iter()
-                .position(|a| a.id == aid)
+                .position(|a| a.id == aid && access.can_read_artifact(&user, a))
                 .ok_or(AppError::NotFound)?;
             title = v.artifacts[pos].title.clone();
             v.artifacts.remove(pos);

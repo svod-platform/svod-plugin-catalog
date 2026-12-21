@@ -7,10 +7,13 @@ use axum::{
 };
 use uuid::Uuid;
 
-use super::{VersionOutput, mutate, push_audit, today, view_for_user};
-use crate::access;
+use super::{
+    VersionOutput, load_visible_object, mutate, mutate_with_access, push_audit, today,
+    view_for_user,
+};
+use crate::access::ObjectAccess;
 use crate::dto::{
-    CatalogListQuery, CatalogPage, CreateObjectRequest, ListQuery, ObjectSummary,
+    CatalogListQuery, CatalogPage, CreateObjectRequest, ListQuery, ObjectDetail, ObjectSummary,
     UpdateObjectRequest,
 };
 use crate::store::{
@@ -186,20 +189,20 @@ pub async fn create_object(
     get, path = "/api/v1/objects/{id}", tag = "objects",
     description = "Карточка объекта с версиями и артефактами (с учётом видимости).",
     params(("id" = Uuid, Path,)),
-    responses((status = 200, body = RegistryObject), (status = 401), (status = 403), (status = 404))
+    responses((status = 200, body = ObjectDetail), (status = 401), (status = 403), (status = 404))
 )]
 pub async fn get_object(
     State(cx): State<CatalogCtx>,
     CurrentUser(user): CurrentUser,
     Path(id): Path<Uuid>,
-) -> ApiResult<Json<RegistryObject>> {
-    let obj = cx.objects.get(id).await?.ok_or(AppError::NotFound)?;
-    if !access::object_visible(&obj, &user, &cx.schema) {
-        return Err(AppError::Forbidden);
-    }
-    let mut view = view_for_user(&obj, &user, &cx);
-    super::resolve_names(&mut view, &cx.platform).await;
-    Ok(Json(view))
+) -> ApiResult<Json<ObjectDetail>> {
+    let (obj, access) = load_visible_object(&cx, id, &user).await?;
+    let mut object = view_for_user(obj, &user, &cx, access);
+    super::resolve_names(&mut object, &cx.platform).await;
+    Ok(Json(ObjectDetail {
+        object,
+        delegated_access: access == ObjectAccess::Delegated,
+    }))
 }
 
 #[utoipa::path(
@@ -221,9 +224,15 @@ pub async fn update_object(
     if req.operational_status.is_some() && !user.can(svod_kernel::authz::caps::ADMIN) {
         return Err(AppError::Forbidden);
     }
-    let granted = super::delegated_users(&cx, id).await;
-    mutate(&cx, id, |obj| {
-        super::require_modify_access(obj, &user, &granted, &cx.schema)?;
+    mutate_with_access(&cx, id, &user, |obj, access| {
+        if access == ObjectAccess::Delegated
+            && (req.owner.as_ref().is_some_and(|owner| owner != &obj.owner)
+                || req
+                    .visibility
+                    .is_some_and(|visibility| visibility != obj.visibility))
+        {
+            return Err(AppError::Forbidden);
+        }
         if let Some(v) = req.name {
             obj.name = v;
         }
@@ -260,11 +269,13 @@ pub async fn update_object(
                 )));
             }
         }
-        if let Some(v) = req.visibility {
+        if let Some(v) = req.visibility
+            && access == ObjectAccess::Full
+        {
             let from = obj.visibility;
             obj.visibility = v;
             // Видимость объекта сама по себе доступа НЕ даёт: он считается по
-            // опубликованной версии (`access::has_published_access`). Пока
+            // опубликованной версии. Пока
             // менялось только поле объекта, администратор ставил «Для всех», у
             // остальных не менялось ничего, и никакого сообщения об этом не было.
             // Меняем то, что действительно решает.
@@ -301,7 +312,7 @@ pub async fn update_object(
         } else {
             push_audit(obj, "Изменение карточки объекта".into(), &user, None);
         }
-        Ok(Json(VersionOutput::for_context(&cx).object(obj)))
+        Ok(Json(view_for_user(obj.clone(), &user, &cx, access)))
     })
     .await
 }
