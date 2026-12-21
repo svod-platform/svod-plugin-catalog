@@ -75,6 +75,16 @@ pub struct CatalogPage {
     pub departments: Vec<String>,
 }
 
+#[derive(Debug, Serialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectDetail {
+    #[serde(flatten)]
+    pub object: RegistryObject,
+    /// Текущий пользователь получил доступ по персональному гранту.
+    #[serde(default)]
+    pub delegated_access: bool,
+}
+
 /// Краткая карточка для списка каталога.
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -107,6 +117,16 @@ impl ObjectSummary {
         // Технический владелец — поле версии; берём из опубликованной, иначе из последней.
         let published = o.published_version();
         let face = published.or_else(|| o.versions.last());
+        Self::with_versions(o, schema, published, face, o.versions.len())
+    }
+
+    pub(crate) fn with_versions(
+        o: &RegistryObject,
+        schema: &ObjectSchema,
+        published: Option<&CardVersion>,
+        face: Option<&CardVersion>,
+        version_count: usize,
+    ) -> Self {
         ObjectSummary {
             id: o.id,
             code: o.code.clone(),
@@ -119,7 +139,7 @@ impl ObjectSummary {
             owner: o.owner.clone(),
             operational_status: o.operational_status,
             // ДЕЙСТВУЮЩАЯ видимость, а не объявленная у объекта. Доступ считается
-            // по опубликованной версии (см. `access::has_published_access`), и
+            // по опубликованной версии (см. `access::ObjectAccess`), и
             // список каталога показывал одно, а работало другое: администратор
             // менял видимость объекта, у остальных не менялось ничего.
             visibility: o.visibility_with_version(face),
@@ -137,7 +157,7 @@ impl ObjectSummary {
                     .map(str::to_owned)
             }),
             published_version_label: published.map(|v| v.version_label.clone()),
-            version_count: o.versions.len(),
+            version_count,
             archived: o.archived_at.is_some(),
         }
     }

@@ -8,9 +8,11 @@ use svod_kernel::domain::schema::ObjectSchema;
 use svod_kernel::error::ApiResult;
 use svod_kernel::storage::internal;
 
-use crate::access;
+use crate::access::ObjectAccess;
 use crate::dto::{CatalogLocale, CatalogPage, CatalogSort, ObjectSummary};
-use crate::store::{ObjectList, ObjectType, OperationalStatus, RegistryObject, Visibility};
+use crate::store::{
+    CardVersion, ObjectList, ObjectType, OperationalStatus, RegistryObject, Visibility,
+};
 
 impl ObjectList<'_> {
     pub(crate) fn show_archived(&self, user: &AuthUser) -> bool {
@@ -18,9 +20,9 @@ impl ObjectList<'_> {
             && user.can(svod_kernel::authz::caps::ADMIN)
     }
 
-    pub(crate) fn read(
+    pub(crate) fn read<'a>(
         &self,
-        objects: &[RegistryObject],
+        objects: impl Iterator<Item = (&'a RegistryObject, ObjectAccess)>,
         user: &AuthUser,
         schema: &ObjectSchema,
     ) -> ApiResult<CatalogPage> {
@@ -35,23 +37,23 @@ impl ObjectList<'_> {
         let mut departments = BTreeSet::new();
         let mut haystack = String::new();
         let matches = objects
-            .iter()
-            .filter(|o| {
-                (show_archived || o.archived_at.is_none())
-                    && access::object_visible(o, user, schema)
-            })
-            .inspect(|o| {
+            .filter(|(o, access)| (show_archived || o.archived_at.is_none()) && access.can_read())
+            .map(|(o, access)| ListEntry::new(o, user, access))
+            .inspect(|entry| {
                 // Как в фильтре каталога: все доступные подразделения, даже если
                 // карточки не прошли языковой или пользовательские фильтры.
-                if catalog && !o.department.is_empty() {
-                    departments.insert(o.department.as_str());
+                let department = entry.object.department.as_str();
+                if catalog && !department.is_empty() {
+                    departments.insert(department);
                 }
             })
-            .filter(|o| (!only_bilingual || o.bilingual) && filters.matches(o, &mut haystack));
+            .filter(|entry| {
+                (!only_bilingual || entry.object.bilingual) && filters.matches(entry, &mut haystack)
+            });
 
         let (items, total) = match self {
             Self::Legacy(_) => {
-                let items: Vec<_> = matches.map(|o| ObjectSummary::of(o, schema)).collect();
+                let items: Vec<_> = matches.map(|entry| entry.summary(schema)).collect();
                 let total = items.len();
                 (items, total)
             }
@@ -77,7 +79,7 @@ impl ObjectList<'_> {
                     .into_iter()
                     .skip(offset)
                     .take(limit)
-                    .map(|o| ObjectSummary::of(o, schema))
+                    .map(|entry| entry.summary(schema))
                     .collect();
                 (items, total)
             }
@@ -90,16 +92,58 @@ impl ObjectList<'_> {
     }
 }
 
+struct ListEntry<'a> {
+    object: &'a RegistryObject,
+    published: Option<&'a CardVersion>,
+    face: Option<&'a CardVersion>,
+    version_count: usize,
+}
+
+impl<'a> ListEntry<'a> {
+    fn new(object: &'a RegistryObject, user: &AuthUser, access: ObjectAccess) -> Self {
+        let mut published = object.published_version();
+        let mut last = object.versions.last();
+        let mut version_count = object.versions.len();
+        if access == ObjectAccess::Delegated {
+            published = published.filter(|v| access.can_read_version(object, user, v));
+            last = None;
+            version_count = 0;
+            for version in &object.versions {
+                if access.can_read_version(object, user, version) {
+                    version_count += 1;
+                    last = Some(version);
+                }
+            }
+        }
+        Self {
+            object,
+            published,
+            face: published.or(last),
+            version_count,
+        }
+    }
+
+    fn summary(&self, schema: &ObjectSchema) -> ObjectSummary {
+        ObjectSummary::with_versions(
+            self.object,
+            schema,
+            self.published,
+            self.face,
+            self.version_count,
+        )
+    }
+}
+
 fn sort_matches(
-    matches: &mut [&RegistryObject],
+    matches: &mut [ListEntry<'_>],
     sort: CatalogSort,
     locale: CatalogLocale,
 ) -> ApiResult<()> {
     fn by(
-        matches: &mut [&RegistryObject],
-        compare: impl Fn(&RegistryObject, &RegistryObject) -> Ordering,
+        matches: &mut [ListEntry<'_>],
+        compare: impl Fn(&ListEntry<'_>, &ListEntry<'_>) -> Ordering,
     ) {
-        matches.sort_unstable_by(|a, b| compare(a, b).then_with(|| a.id.cmp(&b.id)));
+        matches.sort_unstable_by(|a, b| compare(a, b).then_with(|| a.object.id.cmp(&b.object.id)));
     }
 
     match sort {
@@ -112,16 +156,18 @@ fn sort_matches(
                 Collator::try_new(prefs.into(), CollatorOptions::default()).map_err(internal)?;
             by(matches, |a, b| {
                 collator.compare(
-                    translated_name(a, locale).unwrap_or(&a.name),
-                    translated_name(b, locale).unwrap_or(&b.name),
+                    translated_name(a.object, locale).unwrap_or(&a.object.name),
+                    translated_name(b.object, locale).unwrap_or(&b.object.name),
                 )
             });
         }
         CatalogSort::Status => by(matches, |a, b| {
-            a.operational_status.cmp(&b.operational_status)
+            a.object
+                .operational_status
+                .cmp(&b.object.operational_status)
         }),
-        CatalogSort::Versions => by(matches, |a, b| b.versions.len().cmp(&a.versions.len())),
-        CatalogSort::Code => by(matches, |a, b| a.code.cmp(&b.code)),
+        CatalogSort::Versions => by(matches, |a, b| b.version_count.cmp(&a.version_count)),
+        CatalogSort::Code => by(matches, |a, b| a.object.code.cmp(&b.object.code)),
     }
     Ok(())
 }
@@ -171,23 +217,23 @@ impl<'a> From<&ObjectList<'a>> for Filters<'a> {
 }
 
 impl Filters<'_> {
-    fn matches(&self, o: &RegistryObject, haystack: &mut String) -> bool {
+    fn matches(&self, entry: &ListEntry<'_>, haystack: &mut String) -> bool {
+        let o = entry.object;
         self.object_type.is_none_or(|t| &o.object_type == t)
             && self.status.is_none_or(|s| o.operational_status == s)
             && self.published.is_none_or(|p| {
                 let published = if self.locale.is_some() {
-                    o.published_version()
-                        .is_some_and(|v| !v.version_label.is_empty())
+                    entry.published.is_some_and(|v| !v.version_label.is_empty())
                 } else {
-                    o.current_published_version_id.is_some()
+                    entry.published.is_some()
                 };
                 published == p
             })
             && self.campus.is_none_or(|c| o.campus.as_deref() == Some(c))
             && self.department.is_none_or(|d| o.department == d)
-            && self.visibility.is_none_or(|v| {
-                o.visibility_with_version(o.published_version().or_else(|| o.versions.last())) == v
-            })
+            && self
+                .visibility
+                .is_none_or(|v| o.visibility_with_version(entry.face) == v)
             && self.needle.as_ref().is_none_or(|needle| {
                 if self
                     .locale

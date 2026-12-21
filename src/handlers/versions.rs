@@ -9,8 +9,11 @@ use serde::Deserialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{VersionOutput, mutate, next_label, push_audit, push_version_audit, today};
-use crate::access;
+use super::{
+    VersionOutput, load_visible_object, mutate, mutate_with_access, next_label, push_audit,
+    push_version_audit, today,
+};
+use crate::access::{self, ObjectAccess};
 use crate::dto::{ActionRequest, UpdateVersionRequest};
 use crate::lifecycle::{self, VersionAction, is_editable};
 use crate::store::{CardVersion, NoteState, ReviewNote, VersionStatus};
@@ -42,9 +45,11 @@ pub async fn create_version(
     if !user.can(crate::caps::CREATE) {
         return Err(AppError::Forbidden);
     }
-    let granted = super::delegated_users(&cx, id).await;
     mutate(&cx, id, |obj| {
-        super::require_modify_access(obj, &user, &granted, &cx.schema)?;
+        // Автор новой версии получает права владельца, которых персональный грант не даёт.
+        if !access::full_access(obj, &user, &cx.schema) {
+            return Err(AppError::Forbidden);
+        }
         let base = obj
             .published_version()
             .or_else(|| obj.versions.last())
@@ -133,20 +138,14 @@ pub async fn get_version(
     CurrentUser(user): CurrentUser,
     Path((id, vid)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Json<CardVersion>> {
-    let obj = cx.objects.get(id).await?.ok_or(AppError::NotFound)?;
-    if !access::object_visible(&obj, &user, &cx.schema) {
-        return Err(AppError::Forbidden);
-    }
-    let full = access::full_access(&obj, &user, &cx.schema);
-    let mut v = access::visible_versions(&obj, &user, &cx.schema)
-        .into_iter()
-        .find(|v| v.id == vid)
+    let (mut obj, access) = load_visible_object(&cx, id, &user).await?;
+    let i = obj
+        .versions
+        .iter()
+        .position(|v| v.id == vid && access.can_read_version(&obj, &user, v))
         .ok_or(AppError::NotFound)?;
-    let output = VersionOutput::for_context(&cx);
-    if output.artifacts && !full {
-        v.artifacts.retain(|a| access::can_see(&user, a.visibility));
-    }
-    output.redact_version(&mut v);
+    let mut v = obj.versions.swap_remove(i);
+    VersionOutput::for_context(&cx).redact_for_user(&mut v, &user, access);
     Ok(Json(v))
 }
 
@@ -166,9 +165,7 @@ pub async fn update_version(
     if !user.can(crate::caps::CREATE) {
         return Err(AppError::Forbidden);
     }
-    let granted = super::delegated_users(&cx, id).await;
-    mutate(&cx, id, |obj| {
-        super::require_modify_access(obj, &user, &granted, &cx.schema)?;
+    mutate_with_access(&cx, id, &user, |obj, access| {
         let label;
         // Что было до правки — снимаем ДО применения: сравнивать после уже не с
         // чем, а хранить полную копию версии ради этого незачем.
@@ -198,6 +195,9 @@ pub async fn update_version(
                     }
                     let before = v.get_field(name);
                     if &before != val {
+                        if fd.owner && access == ObjectAccess::Delegated {
+                            return Err(AppError::Forbidden);
+                        }
                         changes.push(crate::audit_diff::FieldChange {
                             label: fd.label_ru.to_string(),
                             before: crate::audit_diff::value_str(&before),
@@ -237,6 +237,9 @@ pub async fn update_version(
             if let Some(x) = req.visibility
                 && v.visibility != x
             {
+                if access == ObjectAccess::Delegated {
+                    return Err(AppError::Forbidden);
+                }
                 changes.push(crate::audit_diff::FieldChange {
                     label: "Видимость версии".into(),
                     before: v.visibility.label().into(),
@@ -254,7 +257,7 @@ pub async fn update_version(
             Some(vid),
         );
         let mut version = obj.version(vid).ok_or(AppError::NotFound)?.clone();
-        VersionOutput::for_context(&cx).redact_version(&mut version);
+        VersionOutput::for_context(&cx).redact_for_user(&mut version, &user, access);
         Ok(Json(version))
     })
     .await
@@ -283,13 +286,15 @@ pub async fn version_action(
     let output = VersionOutput::for_context(&cx);
     let action = req.action;
     let s = lifecycle::spec(action);
-    let granted = super::delegated_users(&cx, id).await;
-    let (version, ev) = mutate(&cx, id, |obj| {
-        super::require_modify_access(obj, &user, &granted, &cx.schema)?;
+    let (version, ev) = mutate_with_access(&cx, id, &user, |obj, access| {
         let otype = obj.object_type.clone();
         let bilingual = obj.bilingual;
         // Статус до перехода — для записи «было → стало» в аудит.
-        let from_status = obj.version(vid).ok_or(AppError::NotFound)?.status;
+        let from_status = obj
+            .version(vid)
+            .filter(|v| access.can_read_version(obj, &user, v))
+            .ok_or(AppError::NotFound)?
+            .status;
         // 1. Проверки допустимости перехода (immutable)
         {
             let v = obj.version(vid).ok_or(AppError::NotFound)?;
@@ -380,7 +385,7 @@ pub async fn version_action(
         }
         // 5. Аудит + событие (live-updates) с персональной адресацией
         let mut version = obj.version(vid).ok_or(AppError::NotFound)?.clone();
-        output.redact_version(&mut version);
+        output.redact_for_user(&mut version, &user, access);
         let audit_action = format!("{} — версия {}", s.label, version.version_label);
         if s.requires_note && !output.notes {
             push_version_audit(obj, audit_action, &user, Some(detail), Some(vid));

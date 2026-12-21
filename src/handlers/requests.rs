@@ -18,8 +18,8 @@ use axum::{
 use serde::Deserialize;
 use uuid::Uuid;
 
-use super::push_audit;
-use crate::access;
+use super::{load_visible_object, push_version_audit};
+use crate::access::ObjectAccess;
 use crate::store::{ChangeRequest, ChangeRequestKind, ChangeRequestStatus};
 use svod_kernel::error::{ApiResult, AppError};
 use svod_kernel::session::CurrentUser;
@@ -70,15 +70,11 @@ pub async fn create_request(
             "Укажите, что и зачем нужно изменить".into(),
         ));
     }
-    let obj = cx.objects.get(id).await?.ok_or(AppError::NotFound)?;
-    // Право на просьбу = право видеть карточку. В этом весь смысл: человек со
-    // стороны замечает устаревшие сведения и может сказать об этом, не
-    // разыскивая администратора. Решение остаётся за модератором.
-    if !access::object_visible(&obj, &user, &cx.schema) {
-        return Err(AppError::Forbidden);
-    }
+    let (obj, access) = load_visible_object(&cx, id, &user).await?;
     if let Some(vid) = req.version_id
-        && obj.version(vid).is_none()
+        && !obj
+            .version(vid)
+            .is_some_and(|v| access.can_read_version(&obj, &user, v))
     {
         return Err(AppError::NotFound);
     }
@@ -104,11 +100,12 @@ pub async fn create_request(
     // Запрос попадает в историю объекта: иначе «почему это поменяли» опять
     // выяснялось бы по переписке.
     super::mutate(&cx, id, |o| {
-        push_audit(
+        push_version_audit(
             o,
             format!("Запрос изменения — {}", created.kind.label()),
             &user,
             Some(reason.to_string()),
+            created.version_id,
         );
         Ok(())
     })
@@ -148,19 +145,21 @@ pub async fn list_requests(
     CurrentUser(user): CurrentUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Vec<ChangeRequest>>> {
-    let obj = cx.objects.get(id).await?.ok_or(AppError::NotFound)?;
-    if !access::object_visible(&obj, &user, &cx.schema) {
-        return Err(AppError::Forbidden);
-    }
+    let (obj, access) = load_visible_object(&cx, id, &user).await?;
     let all = cx.requests.list_requests(id).await?;
     // Модератор и причастные видят все запросы; остальные — только свои. Чужая
     // просьба может содержать сведения, которых человек знать не должен.
-    let full = access::full_access(&obj, &user, &cx.schema) || user.can(crate::caps::MODERATE);
-    Ok(Json(if full {
+    Ok(Json(if access == ObjectAccess::Full {
         all
     } else {
         all.into_iter()
-            .filter(|r| r.requested_by == user.sub)
+            .filter(|r| {
+                r.requested_by == user.sub
+                    && r.version_id.is_none_or(|id| {
+                        obj.version(id)
+                            .is_some_and(|v| access.can_read_version(&obj, &user, v))
+                    })
+            })
             .collect()
     }))
 }
@@ -235,11 +234,12 @@ pub async fn decide(
     if let Some(o) = &obj {
         let code = o.code.clone();
         super::mutate(&cx, decided.object_id, |x| {
-            push_audit(
+            push_version_audit(
                 x,
                 format!("{} запрос — {}", status.label(), decided.kind.label()),
                 &user,
                 note.map(str::to_string),
+                decided.version_id,
             );
             Ok(())
         })

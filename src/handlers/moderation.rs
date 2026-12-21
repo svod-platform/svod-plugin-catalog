@@ -6,10 +6,10 @@ use axum::{
 };
 use uuid::Uuid;
 
-use crate::access;
+use super::load_visible_object;
 use crate::dto::{ModerationItem, ObjectSummary};
 use crate::store::{AuditEvent, VersionStatus};
-use svod_kernel::error::{ApiResult, AppError};
+use svod_kernel::error::ApiResult;
 use svod_kernel::session::CurrentUser;
 
 #[utoipa::path(
@@ -29,9 +29,6 @@ pub async fn moderation_queue(
     let output = super::VersionOutput::for_context(&cx);
     let mut items = Vec::new();
     for o in &all {
-        if !access::object_visible(o, &user, &cx.schema) {
-            continue;
-        }
         for v in &o.versions {
             if matches!(v.status, VersionStatus::Submitted | VersionStatus::InReview) {
                 let mut version = v.clone();
@@ -57,14 +54,11 @@ pub async fn get_audit(
     CurrentUser(user): CurrentUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Vec<AuditEvent>>> {
-    let mut obj = cx.objects.get(id).await?.ok_or(AppError::NotFound)?;
-    if !access::object_visible(&obj, &user, &cx.schema) {
-        return Err(AppError::Forbidden);
-    }
+    let (mut obj, access) = load_visible_object(&cx, id, &user).await?;
     // Событие правки версии несёт значения полей, а версии видны не всем:
     // объект открыт читателю, черновик — нет. Факт правки остаётся, содержимое
     // убирается.
-    super::redact_audit(&mut obj, &user, &cx.schema);
+    super::redact_audit(&mut obj, &user, access);
     Ok(Json(obj.audit))
 }
 
@@ -97,7 +91,7 @@ pub async fn attention(
 
     let mut items = Vec::new();
     for o in &all {
-        if o.archived_at.is_some() || !access::object_visible(o, &user, &cx.schema) {
+        if o.archived_at.is_some() {
             continue;
         }
         // Смотрим действующую версию: карточка показывает её, о ней и вопрос.

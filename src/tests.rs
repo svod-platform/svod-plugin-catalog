@@ -249,6 +249,92 @@ async fn lean_catalog_keeps_legacy_data_and_core_rules() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
+async fn delegated_patch_hides_restricted_artifacts_and_history() -> anyhow::Result<()> {
+    let mut registry = PluginRegistry::new([]);
+    registry
+        .register(Box::new(CatalogPlugin::core()))
+        .register(Box::new(CatalogArtifactsPlugin));
+    let (app, state) = setup(&registry).await?;
+    let created = read_json(
+        request(
+            &app,
+            Method::POST,
+            "/objects",
+            "admin",
+            json!({"objectType": "resource", "name": "Ресурс", "department": "Отдел", "owner": "admin"}),
+        )
+        .await?,
+        StatusCode::CREATED,
+    )
+    .await?;
+    let id: Uuid = serde_json::from_value(created["id"].clone())?;
+    let vid: Uuid = serde_json::from_value(created["versions"][0]["id"].clone())?;
+    let repo = state.require::<dyn ObjectRepo>();
+    let mut obj = repo.get(id).await?.expect("created object is stored");
+    let draft = obj.version_mut(vid).expect("created draft is stored");
+    let public_id = Uuid::new_v4();
+    for (id, visibility) in [
+        (public_id, store::Visibility::Public),
+        (Uuid::new_v4(), store::Visibility::AuthorAdminOnly),
+    ] {
+        draft.artifacts.push(store::VersionArtifact {
+            id,
+            artifact_type: store::ArtifactType::Documentation,
+            title: "Документация".into(),
+            url: format!("https://example.org/{id}"),
+            visibility,
+            state: store::ArtifactState::Active,
+        });
+    }
+    obj.versions.push(store::CardVersion {
+        id: Uuid::new_v4(),
+        version_label: "0.0".into(),
+        status: store::VersionStatus::Archived,
+        created_by: "admin".into(),
+        ..Default::default()
+    });
+    repo.save(obj).await?;
+    state
+        .require::<dyn store::AccessRepo>()
+        .grant_object_access(id, "author", "admin")
+        .await?;
+
+    let object = format!("/objects/{id}");
+    let version = format!("{object}/versions/{vid}");
+    let patched_object = read_json(
+        request(
+            &app,
+            Method::PATCH,
+            &object,
+            "author",
+            json!({"name": "Обновлённый ресурс"}),
+        )
+        .await?,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(patched_object["versions"].as_array().unwrap().len(), 1);
+    let patched_version = read_json(
+        request(
+            &app,
+            Method::PATCH,
+            &version,
+            "author",
+            json!({"relatedObjects": ["RES-2026-002"]}),
+        )
+        .await?,
+        StatusCode::OK,
+    )
+    .await?;
+    for draft in [&patched_object["versions"][0], &patched_version] {
+        let artifacts = draft["artifacts"].as_array().unwrap();
+        assert_eq!(artifacts.len(), 1);
+        assert_eq!(artifacts[0]["id"], public_id.to_string());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn extension_routes_docs_and_migrations_follow_registration() -> anyhow::Result<()> {
     type PluginFactory = fn() -> Box<dyn Plugin>;
     let extensions: &[(&str, PluginFactory, &str, &str, &str)] = &[

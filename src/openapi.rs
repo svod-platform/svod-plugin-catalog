@@ -41,6 +41,7 @@ use utoipa::OpenApi;
         // ссылается (`AuditEvent`), а не оболочка продукта.
         svod_kernel::domain::access::Role,
         crate::store::RegistryObject,
+        crate::dto::ObjectDetail,
         crate::store::CardVersion,
         crate::store::VersionArtifact,
         crate::store::ReviewNote,
