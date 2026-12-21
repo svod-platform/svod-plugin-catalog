@@ -11,7 +11,7 @@ edition = "2024"
 # описывает продуктовая схема (kernel::domain::schema), а не этот крейт.
 # Зависит ТОЛЬКО от ядра.
 [dependencies]
-svod-kernel = { version = "0.4", registry = "hse-t1-fkn" }
+svod-kernel = { version = "0.4", path = "../svod-kernel" }
 axum = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -26,3 +26,7 @@ icu_locale_core = "2.4"
 anyhow = "1"
 diesel-async = { version = "0.10", features = ["postgres", "deadpool"] }
 diesel = { version = "2.4.1", default-features = false, features = ["postgres_backend", "uuid", "jiff", "serde_json", "64-column-tables"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
+tower = { version = "0.5", features = ["util"] }

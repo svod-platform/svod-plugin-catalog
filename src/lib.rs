@@ -29,12 +29,15 @@ pub mod lifecycle;
 pub mod openapi;
 pub mod store;
 
+#[cfg(test)]
+mod tests;
+
 use axum::routing::{delete, get, post};
 use svod_kernel::platform::Port;
 
 use svod_kernel::AppState;
 use svod_kernel::domain::schema::ObjectSchema;
-use svod_kernel::plugin::{Plugin, PluginManifest};
+use svod_kernel::plugin::{Plugin, PluginDep, PluginManifest};
 use svod_kernel::storage::Storage;
 
 use std::sync::Arc;
@@ -75,12 +78,42 @@ impl FromRef<AppState> for CatalogCtx {
     }
 }
 
-/// Плагин каталога. Базовая машинерия продукта — включён по умолчанию;
-/// выключать имеет смысл только в сборке без каталога вообще.
-pub struct CatalogPlugin;
+/// Объекты, версии, связи, аудит и персональный доступ без расширений.
+pub struct CatalogPlugin {
+    _private: (),
+}
+
+svod_kernel::port!(CatalogPlugin, "CatalogCore");
+
+const OBJECT_CREATED: svod_kernel::events::SystemTopic = svod_kernel::events::SystemTopic {
+    source: "svod.catalog",
+    topic: "object.created",
+    version: 1,
+};
+
+impl CatalogPlugin {
+    pub const fn core() -> Self {
+        Self { _private: () }
+    }
+}
+
+impl CatalogCtx {
+    pub(crate) fn extension_enabled<T: Port>(&self) -> bool {
+        self.platform.get::<T>().is_some()
+    }
+}
 
 #[async_trait::async_trait]
 impl Plugin for CatalogPlugin {
+    fn wire(&self, state: &AppState) {
+        OBJECT_CREATED.declare(state, || {
+            serde_json::json!({
+                "type": "object", "required": ["objectId"], "additionalProperties": false,
+                "properties": {"objectId": {"type": "string", "format": "uuid"}}
+            })
+        });
+    }
+
     fn manifest(&self) -> PluginManifest {
         PluginManifest {
             id: "catalog",
@@ -93,29 +126,30 @@ impl Plugin for CatalogPlugin {
                 Storage::NAME,
                 <dyn store::ObjectRepo as Port>::NAME,
                 <dyn store::AccessRepo as Port>::NAME,
+                <dyn store::ChangeRequestRepo as Port>::NAME,
+                ObjectSchema::NAME,
             ],
-            provides: &[],
+            provides: &[Self::NAME],
             features: &["objects"],
         }
     }
 
-    /// Свои таблицы каталога — свои реализации портов (и демо-наполнение).
     async fn provide_ports(
         &self,
         platform: &mut svod_kernel::platform::Platform,
     ) -> anyhow::Result<()> {
         let storage = platform.require::<Storage>();
         pg::provide(&storage, platform).await?;
-        // Перенос авторства остаётся у владельца записей о доступе.
         let grants = platform.require::<dyn store::AccessRepo>();
         platform.provide::<dyn svod_kernel::authorship::Authorship>(Arc::new(CatalogAuthorship {
             grants,
         }));
+        platform.provide(Arc::new(Self::core()));
         Ok(())
     }
 
     fn openapi(&self) -> Option<utoipa::openapi::OpenApi> {
-        Some(<openapi::PluginApi as utoipa::OpenApi>::openapi())
+        Some(<openapi::CoreApi as utoipa::OpenApi>::openapi())
     }
 
     /// Свои таблицы плагин привозит с собой.
@@ -124,9 +158,7 @@ impl Plugin for CatalogPlugin {
     }
 
     fn routes(&self) -> axum::Router<AppState> {
-        use handlers::{
-            access, artifacts, identity, moderation, notes, objects, requests, versions,
-        };
+        use handlers::{access, identity, moderation, objects, versions};
         axum::Router::new()
             .route("/catalog/objects", get(objects::list_catalog_objects))
             .route(
@@ -161,38 +193,7 @@ impl Plugin for CatalogPlugin {
                     .patch(versions::update_version)
                     .delete(versions::delete_version),
             )
-            .route(
-                "/objects/{id}/versions/{version_id}/actions",
-                post(versions::version_action),
-            )
-            .route(
-                "/objects/{id}/versions/{version_id}/artifacts",
-                post(artifacts::add_artifact),
-            )
-            .route(
-                "/objects/{id}/versions/{version_id}/artifacts/check",
-                post(artifacts::check_links),
-            )
-            .route(
-                "/objects/{id}/versions/{version_id}/artifacts/{artifact_id}",
-                delete(artifacts::delete_artifact),
-            )
-            .route(
-                "/objects/{id}/versions/{version_id}/notes",
-                post(notes::add_note),
-            )
-            .route(
-                "/objects/{id}/versions/{version_id}/notes/{note_id}/resolve",
-                post(notes::resolve_note),
-            )
-            .route("/moderation", get(moderation::moderation_queue))
             .route("/attention", get(moderation::attention))
-            .route(
-                "/objects/{id}/requests",
-                get(requests::list_requests).post(requests::create_request),
-            )
-            .route("/requests", get(requests::queue))
-            .route("/requests/{request_id}/decision", post(requests::decide))
             // Переназначение авторства карточек: операция НАД ОБЪЕКТАМИ каталога,
             // поэтому живёт здесь, а не в плагине аутентификации (сцепку прятал
             // общий агрегат хранилища).
@@ -203,6 +204,123 @@ impl Plugin for CatalogPlugin {
             )
     }
 }
+
+const CATALOG: PluginDep = PluginDep {
+    id: "catalog",
+    version: "0.5",
+};
+
+macro_rules! catalog_extension {
+    ($plugin:ident, $id:literal, $name:literal, $api:ident, $routes:expr) => {
+        pub struct $plugin;
+
+        svod_kernel::port!($plugin, $id);
+
+        #[async_trait::async_trait]
+        impl Plugin for $plugin {
+            fn manifest(&self) -> PluginManifest {
+                PluginManifest {
+                    id: $id,
+                    version: env!("CARGO_PKG_VERSION"),
+                    kernel: "0.4",
+                    name: $name,
+                    deps: &[CATALOG],
+                    default_enabled: true,
+                    requires: &[CatalogPlugin::NAME],
+                    provides: &[Self::NAME],
+                    features: &[],
+                }
+            }
+
+            async fn provide_ports(
+                &self,
+                platform: &mut svod_kernel::platform::Platform,
+            ) -> anyhow::Result<()> {
+                anyhow::ensure!(
+                    platform.get::<CatalogPlugin>().is_some(),
+                    "Подключите CatalogPlugin::core() перед расширением «{}»",
+                    $id,
+                );
+                platform.provide(Arc::new(Self));
+                Ok(())
+            }
+
+            fn openapi(&self) -> Option<utoipa::openapi::OpenApi> {
+                Some(<openapi::$api as utoipa::OpenApi>::openapi())
+            }
+
+            fn routes(&self) -> axum::Router<AppState> {
+                $routes
+            }
+        }
+    };
+}
+
+catalog_extension!(
+    CatalogModerationPlugin,
+    "catalog-moderation",
+    "Модерация версий",
+    ModerationApi,
+    axum::Router::new()
+        .route("/moderation", get(handlers::moderation::moderation_queue))
+        .route(
+            "/objects/{id}/versions/{version_id}/actions",
+            post(handlers::versions::version_action),
+        )
+);
+
+catalog_extension!(
+    CatalogRequestsPlugin,
+    "catalog-requests",
+    "Согласование запросов на изменение",
+    RequestsApi,
+    axum::Router::new()
+        .route(
+            "/objects/{id}/requests",
+            get(handlers::requests::list_requests).post(handlers::requests::create_request),
+        )
+        .route("/requests", get(handlers::requests::queue))
+        .route(
+            "/requests/{request_id}/decision",
+            post(handlers::requests::decide)
+        )
+);
+
+catalog_extension!(
+    CatalogNotesPlugin,
+    "catalog-notes",
+    "Замечания к версиям",
+    NotesApi,
+    axum::Router::new()
+        .route(
+            "/objects/{id}/versions/{version_id}/notes",
+            post(handlers::notes::add_note),
+        )
+        .route(
+            "/objects/{id}/versions/{version_id}/notes/{note_id}/resolve",
+            post(handlers::notes::resolve_note),
+        )
+);
+
+catalog_extension!(
+    CatalogArtifactsPlugin,
+    "catalog-artifacts",
+    "Артефакты версий",
+    ArtifactsApi,
+    axum::Router::new()
+        .route(
+            "/objects/{id}/versions/{version_id}/artifacts",
+            post(handlers::artifacts::add_artifact),
+        )
+        .route(
+            "/objects/{id}/versions/{version_id}/artifacts/check",
+            post(handlers::artifacts::check_links),
+        )
+        .route(
+            "/objects/{id}/versions/{version_id}/artifacts/{artifact_id}",
+            delete(handlers::artifacts::delete_artifact),
+        )
+);
 
 /// Перенос авторства: объекты переезжают за человеком при смене личности.
 struct CatalogAuthorship {

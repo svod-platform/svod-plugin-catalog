@@ -168,16 +168,54 @@ pub(crate) async fn resolve_names(obj: &mut RegistryObject, platform: &svod_kern
     }
 }
 
+pub(crate) struct VersionOutput {
+    pub artifacts: bool,
+    pub notes: bool,
+}
+
+impl VersionOutput {
+    pub(crate) fn for_context(cx: &CatalogCtx) -> Self {
+        Self {
+            artifacts: cx.extension_enabled::<crate::CatalogArtifactsPlugin>(),
+            notes: cx.extension_enabled::<crate::CatalogNotesPlugin>(),
+        }
+    }
+
+    pub(crate) fn redact_version(&self, version: &mut CardVersion) {
+        if !self.artifacts {
+            version.artifacts.clear();
+        }
+        if !self.notes {
+            version.notes.clear();
+        }
+    }
+
+    pub(crate) fn object(&self, object: &RegistryObject) -> RegistryObject {
+        let mut view = object.clone();
+        if !self.artifacts || !self.notes {
+            for version in &mut view.versions {
+                self.redact_version(version);
+            }
+        }
+        view
+    }
+}
+
 pub(crate) fn view_for_user(
     obj: &RegistryObject,
     user: &AuthUser,
-    schema: &ObjectSchema,
+    cx: &CatalogCtx,
 ) -> RegistryObject {
+    let schema = &cx.schema;
     let full = acl::full_access(obj, user, schema);
+    let output = VersionOutput::for_context(cx);
     let mut copy = obj.clone();
     copy.versions = acl::visible_versions(obj, user, schema);
-    for v in copy.versions.iter_mut() {
-        v.artifacts = acl::visible_artifacts(v, user, full);
+    for v in &mut copy.versions {
+        if output.artifacts && !full {
+            v.artifacts.retain(|a| acl::can_see(user, a.visibility));
+        }
+        output.redact_version(v);
     }
     // Журнал уезжает вместе с объектом, поэтому чистится здесь же, а не только
     // в GET .../audit: иначе подробности утекали бы вторым путём.
