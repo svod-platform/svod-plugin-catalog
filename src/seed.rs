@@ -6,8 +6,7 @@ use jiff::civil::date as d;
 use svod_kernel::domain::models::Translations;
 use uuid::Uuid;
 
-/// Продуктовые поля демо-версии: `json!({...})` → карта для `CardVersion::data`
-/// (фаза 4, шаг 7 — состав полей задаёт схема продукта, а не тип версии).
+/// Поля демонстрационной версии в формате `CardVersion::data`.
 fn json_map(v: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
     match v {
         serde_json::Value::Object(m) => m,
@@ -59,7 +58,7 @@ pub fn seed() -> Vec<RegistryObject> {
 
     let mut out = Vec::new();
 
-    // 1. ИИ-сервис, опубликован публично (две версии: архив 1.0 + опубл. 1.1)
+    // 1. Публичный объект с архивной версией 1.0 и опубликованной 1.1.
     let svc14_v1 = Uuid::new_v4();
     let svc14_v2 = Uuid::new_v4();
     out.push(RegistryObject {
@@ -170,7 +169,7 @@ pub fn seed() -> Vec<RegistryObject> {
         ],
     });
 
-    // 2. Модель, опубликована для авторизованных
+    // 2. Объект доступен после входа.
     let mdl3_v = Uuid::new_v4();
     out.push(RegistryObject {
         id: Uuid::new_v4(),
@@ -237,7 +236,7 @@ pub fn seed() -> Vec<RegistryObject> {
         ],
     });
 
-    // 3. ИИ-сервис на проверке (нет опубликованной версии) + замечание
+    // 3. Версия на проверке с замечанием, опубликованных версий нет.
     let svc27_v = Uuid::new_v4();
     out.push(RegistryObject {
         id: Uuid::new_v4(),
@@ -289,7 +288,7 @@ pub fn seed() -> Vec<RegistryObject> {
         ],
     });
 
-    // 4. Модель, опубликована для авторизованных
+    // 4. Объект доступен после входа.
     let mdl11_v = Uuid::new_v4();
     out.push(RegistryObject {
         id: Uuid::new_v4(),
@@ -350,7 +349,7 @@ pub fn seed() -> Vec<RegistryObject> {
         ],
     });
 
-    // 5. ИИ-сервис в черновике (нет публикации)
+    // 5. Черновик без публикаций.
     let svc31_v = Uuid::new_v4();
     out.push(RegistryObject {
         id: Uuid::new_v4(),
@@ -394,7 +393,7 @@ pub fn seed() -> Vec<RegistryObject> {
         audit: vec![ev("Создание объекта", "e.sokolova", "Автор", "2026-05-10 12:00")],
     });
 
-    // 6. Модель, опубликована с внутренней видимостью (скрыта от читателя)
+    // 6. Внутренняя публикация, скрытая от читателя.
     let mdl44_v = Uuid::new_v4();
     out.push(RegistryObject {
         id: Uuid::new_v4(),

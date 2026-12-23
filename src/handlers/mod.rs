@@ -129,7 +129,7 @@ pub(crate) async fn mutate<T>(
 
 /// Следующая метка версии. `major=false` — минорный инкремент от наибольшей
 /// версии (`X.Y → X.(Y+1)`); `major=true` — мажорный бамп (`→ (maxMajor+1).0`)
-/// для несовместимых изменений (контракт сервиса / новая архитектура модели).
+/// для несовместимых изменений.
 pub(crate) fn next_label(versions: &[CardVersion], major: bool) -> String {
     let (mut top_major, mut top_minor, mut max_major) = (0u32, 0u32, 0u32);
     for v in versions {

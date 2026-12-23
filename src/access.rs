@@ -1,4 +1,4 @@
-//! Видимость и права на объект каталога (переехало из ядра, фаза 6).
+//! Видимость объектов каталога и права доступа.
 //!
 //! Логика завязана на типы каталога (`RegistryObject`/`CardVersion`/
 //! `VersionArtifact`), поэтому живёт здесь: ядро не должно знать доменную модель
@@ -39,8 +39,7 @@ pub fn owns(obj: &RegistryObject, user: &AuthUser, schema: &ObjectSchema) -> boo
         return false;
     }
     let by_name = |s: &str| !s.trim().is_empty() && s == user.name;
-    // Владельческие поля версии объявляет схема продукта (`.owner()`): у реестра ИИ
-    // это бизнес-/технический владелец, у другого продукта — свои. Ядро имён не знает.
+    // Поля владельцев определяет схема объекта через `.owner()`.
     by_name(&obj.owner)
         || obj.versions.iter().any(|v| v.created_by == user.sub)
         || schema.fields.iter().filter(|f| f.owner).any(|f| {
