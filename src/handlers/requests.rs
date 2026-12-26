@@ -264,8 +264,7 @@ pub async fn decide(
     Ok(Json(decided))
 }
 
-/// Название объекта для уведомления, код — в скобках. Код вроде SVC-2026-002
-/// ничего не говорит тому, кто не держит реестр в голове.
+/// Название и код объекта для уведомления.
 fn title_of(o: &crate::store::RegistryObject) -> String {
     if o.name.trim().is_empty() {
         o.code.clone()

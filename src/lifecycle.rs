@@ -1,5 +1,4 @@
-//! Автомат состояний версии карточки и серверная валидация (концепция §2.7, §9).
-//! Зеркалит airegistry-frontend/src/lifecycle.ts.
+//! Переходы между состояниями версии и серверная проверка полей.
 use crate::store::{CardVersion, ObjectType, VersionStatus};
 use serde::{Deserialize, Serialize};
 use svod_kernel::domain::access::AuthUser;
@@ -145,8 +144,7 @@ pub fn available_actions(status: VersionStatus, user: &AuthUser) -> Vec<VersionA
 /// Набор обязательных полей и их метки берутся из СХЕМЫ продукта (`schema`):
 /// поле обязательно, если его `required_for` содержит тип объекта. При двуязычной
 /// карточке (`bilingual`) английские варианты заполненных переводимых полей версии
-/// также обязательны. Проверка «пусто» — через `CardVersion::is_field_blank` (шаг 3
-/// обобщит её на JSONB `data`).
+/// также обязательны. Пустые значения проверяет `CardVersion::is_field_blank`.
 pub fn missing_required_fields(
     schema: &svod_kernel::domain::schema::ObjectSchema,
     object_type: ObjectType,
@@ -267,7 +265,4 @@ mod tests {
         assert!(available_actions(VersionStatus::Draft, &user("guest")).is_empty());
         assert!(available_actions(VersionStatus::InReview, &user("reader")).is_empty());
     }
-
-    // Тесты `missing_required_fields` (зависят от схемы продукта) вынесены в
-    // `airegistry-api/tests/validation.rs`, где доступна `ai_schema`.
 }

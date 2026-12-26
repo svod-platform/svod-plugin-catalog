@@ -29,7 +29,7 @@ pub struct ListQuery {
 #[serde(rename_all = "camelCase")]
 #[into_params(parameter_in = Query)]
 pub struct CatalogListQuery {
-    /// Поиск по названию (в том числе переводу), коду, владельцу, подразделению и кампусу.
+    /// Поиск по названию и его переводу, коду, владельцу, подразделению и полю `campus`.
     pub q: Option<String>,
     pub object_type: Option<ObjectType>,
     pub status: Option<OperationalStatus>,
@@ -114,7 +114,7 @@ pub struct ObjectSummary {
 
 impl ObjectSummary {
     pub fn of(o: &RegistryObject, schema: &ObjectSchema) -> Self {
-        // Технический владелец — поле версии; берём из опубликованной, иначе из последней.
+        // Поля версии берём из опубликованной версии, а при её отсутствии — из последней.
         let published = o.published_version();
         let face = published.or_else(|| o.versions.last());
         Self::with_versions(o, schema, published, face, o.versions.len())
@@ -143,9 +143,7 @@ impl ObjectSummary {
             // список каталога показывал одно, а работало другое: администратор
             // менял видимость объекта, у остальных не менялось ничего.
             visibility: o.visibility_with_version(face),
-            // «Ответственный» для списка каталога: последнее из полей, помеченных в
-            // схеме как владельческие (у реестра ИИ это технический владелец).
-            // Имён продуктовых полей каталог не знает — берёт их из схемы.
+            // В списке каталога показываем последнее поле владельца из схемы объекта.
             technical_owner: face.and_then(|v| {
                 schema
                     .fields
@@ -171,16 +169,13 @@ pub struct ModerationItem {
     pub version: CardVersion,
 }
 
-/// Карточка, где ссылочное поле заполнено не кодом реестра.
-///
-/// Это не ошибка сама по себе: внешнюю модель карточкой заводить незачем. Но
-/// отличить «внешняя зависимость» от «код с опечаткой» машина не может —
-/// поэтому список показывается человеку, а не чинится автоматически.
+/// Ссылка на объект, код которого не найден в каталоге. Внешнюю зависимость
+/// нельзя автоматически отличить от опечатки, поэтому значение проверяет пользователь.
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AttentionItem {
     pub object: ObjectSummary,
-    /// Значения, для которых карточки в реестре нет: «поле: значение».
+    /// Неразрешённые ссылки в формате «поле: значение».
     pub values: Vec<String>,
 }
 
@@ -188,8 +183,7 @@ pub struct AttentionItem {
 #[serde(rename_all = "camelCase")]
 pub struct CreateObjectRequest {
     pub object_type: ObjectType,
-    // Код объекта не принимается от клиента — генерируется на сервере
-    // (SVC-ГГГГ-NNN / MDL-ГГГГ-NNN) и неизменяем после создания.
+    // Код назначает сервер при создании объекта. Клиент не может его изменить.
     pub name: String,
     pub department: String,
     #[serde(default)]
@@ -225,7 +219,7 @@ pub struct UpdateVersionRequest {
     /// Переводы свободнотекстовых полей (локаль → поле → значение).
     #[schema(value_type = Object)]
     pub translations: Option<Translations>,
-    /// ПРОДУКТОВЫЕ поля версии: карта camelCase-имя → значение (фаза 4, шаг 7).
+    /// Поля версии по схеме приложения: имя в camelCase и значение.
     /// Набор задаёт схема продукта, поэтому DTO их не перечисляет; неизвестные
     /// схеме ключи отвергаются. `serde(flatten)` сохраняет прежнюю форму запроса
     /// (поля на верхнем уровне) — фронт не меняется.

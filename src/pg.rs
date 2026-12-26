@@ -182,9 +182,8 @@ struct VerRow {
     published_at: Option<Date>,
     archived_at: Option<Date>,
     translations: serde_json::Value,
-    /// Обобщённое хранилище продуктовых полей версии (camelCase → значение), фаза 4
-    /// шаг 5. Единственный источник продуктовых полей: пишется [`version_data`] из
-    /// `CardVersion::get_field`, читается через `set_field` (см. `assemble`).
+    /// Поля версии в JSONB. `version_data` записывает значения по именам
+    /// из схемы, а `assemble` восстанавливает их через `set_field`.
     data: serde_json::Value,
 }
 
@@ -312,11 +311,7 @@ fn obj_row(o: &RegistryObject) -> ApiResult<ObjRow> {
     })
 }
 
-/// Продуктовые поля версии как JSONB-карта camelCase → значение (для колонки `data`,
-/// фаза 4 шаг 5). Имена берём из продуктовой схемы, значения — из обобщённого
-/// `CardVersion::get_field`. Имена берём из ЗАРЕГИСТРИРОВАННОЙ схемы продукта —
-/// одинаково для реестра ИИ и публикаций.
-/// Продуктовые поля версии для колонки `data`.
+/// Поля версии для JSONB-колонки `data`.
 ///
 /// Со схемой продукта — нормализуем: пишем ровно объявленный набор полей, чтобы
 /// мусор из запроса не оседал в базе. БЕЗ схемы пишем как есть: раньше здесь
@@ -356,7 +351,7 @@ fn all_rows(
             published_at: v.published_at,
             archived_at: v.archived_at,
             translations: trans_to_json(&v.translations),
-            // Продуктовые поля — единым JSONB (типизированные колонки дропнуты, шаг 5c).
+            // Поля версии сохраняются в одной JSONB-колонке.
             data: version_data(v, schema),
         });
         for (ai, a) in v.artifacts.iter().enumerate() {
@@ -450,10 +445,7 @@ fn assemble(
 ) -> ApiResult<RegistryObject> {
     let mut versions = Vec::with_capacity(vers.len());
     for v in vers {
-        // Фаза 4, шаг 5b: продуктовые поля версии восстанавливаются из обобщённого JSONB
-        // `data` через `set_field`; из колонок берутся только генерик-поля (идентификатор/
-        // метка/статус/видимость/владельцы/зона/даты/переводы). Типизированные продуктовые
-        // колонки больше не читаются (дропаются на шаге 5c), но пишутся (dual-write в 5a).
+        // Общие поля читаем из отдельных колонок, остальные восстанавливаем из `data`.
         let mut cv = CardVersion {
             id: v.id,
             version_label: v.version_label,
@@ -925,8 +917,7 @@ impl ObjectRepo for PgCatalog {
 
     async fn codes_with_prefix(&self, prefix: &str) -> ApiResult<Vec<String>> {
         let mut conn = self.pool.get().await.map_err(internal)?;
-        // Префиксы генерируются нами (`SVC-2026-`/`MDL-2026-`) и не содержат
-        // спецсимволов LIKE (%/_), поэтому шаблон безопасно склеивается напрямую.
+        // Префикс из схемы не должен содержать символы шаблона LIKE (`%` и `_`).
         let pattern = format!("{prefix}%");
         let codes: Vec<String> = registry_objects::table
             .filter(registry_objects::code.like(pattern))

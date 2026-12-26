@@ -1,7 +1,7 @@
-//! Идентичности владельцев и их миграция (локальный логин → ЕЛК). Только admin.
+//! Идентичности владельцев и их миграция (локальный логин → логин OIDC). Только admin.
 //!
 //! Идентичность = логин в `created_by` версий (он же `preferred_username` после
-//! перехода на ЕЛК). Если локальный логин совпал с корпоративным — миграция не
+//! перехода на OIDC). Если локальный логин совпал с корпоративным — миграция не
 //! нужна. Иначе админ переносит идентичность на новый логин.
 use crate::CatalogCtx;
 use std::collections::{BTreeMap, HashSet};
@@ -15,7 +15,7 @@ use svod_kernel::session::CurrentUser;
 /// Идентичность (логин-автор) и число объектов, где он автор хотя бы одной версии.
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct IdentitySummary {
-    /// Логин (= `created_by` версий, он же `preferred_username` в ЕЛК).
+    /// Логин автора версии (`created_by`, для OIDC — `preferred_username`).
     pub username: String,
     /// Сколько объектов реестра содержат версии этого автора.
     pub objects: usize,
@@ -52,7 +52,7 @@ pub async fn list_identities(
 pub struct ReassignReq {
     /// Старый логин (источник владения).
     pub from: String,
-    /// Новый логин (обычно корпоративный/ЕЛК).
+    /// Логин, на который переносится авторство.
     pub to: String,
 }
 

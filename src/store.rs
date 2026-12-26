@@ -1,8 +1,6 @@
 //! Доменные типы и порт хранилища каталога (объекты, версии, артефакты, замечания, аудит, делегирование доступа).
 //!
-//! Переехали из ядра (фаза 6, шаг 3): ядро — это словарь и загрузчик, доменные
-//! типы и порты принадлежат тому, кто их определяет. Реализацию порта
-//! регистрирует хост в реестре служб (`Platform`), плагин достаёт её по типу.
+//! Модуль получает реализацию порта по типу из реестра служб (`Platform`).
 
 use async_trait::async_trait;
 use jiff::civil::{Date, date};
@@ -16,10 +14,8 @@ use svod_kernel::domain::models::Translations;
 use svod_kernel::domain::schema::ObjectSchema;
 use svod_kernel::error::ApiResult;
 
-/// Тип объекта — СТРОКОВЫЙ идентификатор из схемы продукта (`ai_service`/`model`
-/// у реестра ИИ, `article`/`monograph` у публикаций). Ядро типы не перечисляет:
-/// их состав объявляет продукт (`ObjectSchema::object_types`), а валидацию при
-/// создании объекта делает каталог. В JSON/БД — та же строка, что и раньше.
+/// Идентификатор типа из `ObjectSchema::object_types`, например `resource`.
+/// Каталог проверяет его при создании объекта. В JSON и БД это одна и та же строка.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(transparent)]
 pub struct ObjectType(pub String);
@@ -69,8 +65,7 @@ pub enum Visibility {
 }
 
 impl Visibility {
-    /// Человекочитаемая подпись (для аудита), в одном ряду с остальными
-    /// перечислениями. Аудит пока RU-only — см. docs/roadmap.md.
+    /// Подпись для журнала аудита на русском языке.
     pub fn label(self) -> &'static str {
         match self {
             Visibility::Public => "Для всех",
@@ -195,11 +190,8 @@ pub struct CardVersion {
     pub archived_at: Option<Date>,
     pub artifacts: Vec<VersionArtifact>,
     pub notes: Vec<ReviewNote>,
-    /// ПРОДУКТОВЫЕ поля версии (фаза 4, шаг 7): карта camelCase-имя → значение.
-    /// Ядро их не перечисляет — состав объявляет схема продукта (`ObjectSchema`),
-    /// хранятся они в JSONB-колонке `data` (шаг 5). `serde(flatten)` сохраняет
-    /// ПРЕЖНЮЮ форму JSON: поля лежат на верхнем уровне версии, как и раньше,
-    /// поэтому фронт и внешние потребители изменений не замечают.
+    /// Схема приложения задаёт имена полей в camelCase. В БД значения хранятся
+    /// в JSONB-колонке `data`, а `serde(flatten)` выводит их на верхнем уровне версии.
     #[serde(flatten)]
     #[schema(ignore)]
     pub data: serde_json::Map<String, serde_json::Value>,
@@ -213,8 +205,7 @@ pub struct RegistryObject {
     pub object_type: ObjectType,
     pub name: String,
     pub department: String,
-    /// Кампус/институт (опционально) — из справочника `campus` (домен MDM
-    /// «Кампусы/институты», ведётся вручную).
+    /// Необязательное значение из справочника `campus`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub campus: Option<String>,
     pub owner: String,
@@ -268,8 +259,8 @@ pub trait ObjectRepo: Send + Sync {
     ) -> ApiResult<CatalogPage>;
     async fn get(&self, id: Uuid) -> ApiResult<Option<RegistryObject>>;
     async fn code_exists(&self, code: &str) -> ApiResult<bool>;
-    /// Коды объектов, начинающиеся с `prefix` (например, `SVC-2026-`). Грузит только
-    /// строки-коды, а не весь агрегат — для генерации следующего порядкового номера.
+    /// Только коды с заданным префиксом, например `RES-2026-`. Нужны для
+    /// вычисления следующего порядкового номера без загрузки объектов.
     async fn codes_with_prefix(&self, prefix: &str) -> ApiResult<Vec<String>>;
     async fn insert(&self, obj: RegistryObject) -> ApiResult<()>;
     /// Полная перезапись агрегата (объект + версии/артефакты/замечания/аудит).
@@ -402,7 +393,7 @@ pub trait AccessRepo: Send + Sync {
     /// Отозвать доступ. true — если был.
     async fn revoke_object_access(&self, object_id: Uuid, username: &str) -> ApiResult<bool>;
 
-    /// Перенести идентичность `from` → `to` (миграция локального логина в ЕЛК):
+    /// Перенести данные с логина `from` на `to` после смены учётной записи:
     /// автор версий/замечаний, актор аудита, персональный доступ. Возвращает число
     /// затронутых записей версий.
     async fn reassign_identity(&self, from: &str, to: &str) -> ApiResult<u64>;
@@ -447,8 +438,7 @@ impl std::fmt::Display for ObjectType {
 }
 
 impl OperationalStatus {
-    /// Человекочитаемая подпись (для аудита). Аудит пока RU-only — структурная
-    /// локализация запланирована (см. docs/roadmap.md, нюанс i18n на сервере).
+    /// Подпись для журнала аудита на русском языке.
     pub fn label(self) -> &'static str {
         match self {
             OperationalStatus::Planned => "Планируется",

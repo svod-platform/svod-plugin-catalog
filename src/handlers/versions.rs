@@ -397,9 +397,7 @@ pub async fn version_action(
         let mut authors: Vec<String> = obj.versions.iter().map(|v| v.created_by.clone()).collect();
         authors.sort();
         authors.dedup();
-        // В уведомлении человеку нужно НАЗВАНИЕ: код вроде SVC-2026-002 ничего
-        // не говорит тому, кто не держит реестр в голове. Код оставляем в
-        // скобках — по нему ищут и на него ссылаются в переписке.
+        // По коду в скобках можно найти объект, даже если названия совпадают.
         let title = if obj.name.trim().is_empty() {
             obj.code.clone()
         } else {
