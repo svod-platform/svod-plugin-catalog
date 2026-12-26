@@ -1,4 +1,4 @@
-//! Обработчики карточек объектов учёта.
+//! Handlers for tracked object records.
 use crate::CatalogCtx;
 use axum::{
     Json,
@@ -26,9 +26,13 @@ use svod_kernel::session::CurrentUser;
 
 #[utoipa::path(
     get, path = "/api/v1/objects", tag = "objects",
-    description = "Каталог объектов: фильтры (тип, статус, публикация) и поиск; видимость по роли.",
+    description = "Object catalog: filters (type, status, publication) and search; visibility depends on role.",
     params(ListQuery),
-    responses((status = 200, body = [ObjectSummary]), (status = 401))
+    responses(
+        (status = 200, body = [ObjectSummary]),
+        (status = 400, description = "Invalid filter", body = String, content_type = "text/plain"),
+        (status = 401)
+    )
 )]
 pub async fn list_objects(
     State(cx): State<CatalogCtx>,
@@ -44,9 +48,13 @@ pub async fn list_objects(
 
 #[utoipa::path(
     get, path = "/api/v1/catalog/objects", tag = "objects",
-    description = "Каталог с поиском, фильтрами и разбивкой на страницы. Для выгрузки всех совпадений передайте export=true.",
+    description = "Catalog with search, filters, and pagination. Pass `export=true` to export all matches.",
     params(CatalogListQuery),
-    responses((status = 200, body = CatalogPage), (status = 400), (status = 401))
+    responses(
+        (status = 200, body = CatalogPage),
+        (status = 400, description = "Invalid filter", body = String, content_type = "text/plain"),
+        (status = 401)
+    )
 )]
 pub async fn list_catalog_objects(
     State(cx): State<CatalogCtx>,
@@ -60,10 +68,9 @@ pub async fn list_catalog_objects(
     Ok(Json(page))
 }
 
-/// Автогенерация человекочитаемого кода объекта: `ПРЕФИКС-ГГГГ-NNN`, где префикс
-/// объявлен в схеме продукта (`SVC`/`MDL` у реестра ИИ, `ART`/`MON` у публикаций).
-/// Порядковый номер — максимум среди существующих кодов того же префикса и года,
-/// плюс один. Код не принимается от клиента и неизменяем.
+/// An object code has the form `PREFIX-YYYY-NNN`. The schema defines the prefix; for a resource, it
+/// is `RES`. The sequence number is one greater than the highest existing code with the same prefix
+/// and year. Clients cannot provide or change the code.
 async fn generate_object_code(
     cx: &CatalogCtx,
     object_type: &ObjectType,
@@ -90,9 +97,14 @@ async fn generate_object_code(
 
 #[utoipa::path(
     post, path = "/api/v1/objects", tag = "objects",
-    description = "Создать объект учёта (author/admin).",
+    description = "Create a tracked object (author/admin).",
     request_body = CreateObjectRequest,
-    responses((status = 201, body = RegistryObject), (status = 401), (status = 403), (status = 409))
+    responses(
+        (status = 201, body = RegistryObject),
+        (status = 400, description = "Invalid JSON or object fields",
+            content((String = "text/plain"), (svod_kernel::error::ErrorBody = "application/json"))),
+        (status = 401), (status = 403), (status = 409)
+    )
 )]
 pub async fn create_object(
     State(cx): State<CatalogCtx>,
@@ -103,13 +115,13 @@ pub async fn create_object(
         return Err(AppError::Forbidden);
     }
     if req.name.trim().is_empty() {
-        return Err(AppError::BadRequest("Наименование обязательно".into()));
+        return Err(AppError::BadRequest("Name is required".into()));
     }
-    // Тип объекта — строка из схемы продукта (раньше это гарантировал enum в DTO).
+    // Object type—a string from the application schema (previously enforced by an enum in the DTO).
     if cx.schema.object_type(req.object_type.id()).is_none() {
         let known: Vec<&str> = cx.schema.object_types.iter().map(|t| t.id).collect();
         return Err(AppError::BadRequest(format!(
-            "Неизвестный тип объекта «{}» (допустимые: {})",
+            "Unknown object type “{}” (allowed: {})",
             req.object_type.id(),
             known.join(", ")
         )));
@@ -147,8 +159,7 @@ pub async fn create_object(
                 created_at: now,
                 ..Default::default()
             };
-            // Продуктовые поля пусты; бизнес-владельца преднаполняем владельцем
-            // объекта (поле объявлено схемой продукта, ядро о нём не знает).
+            // If the schema contains `businessOwner`, populate it with the object owner.
             if !req.owner.trim().is_empty() && cx.schema.field("businessOwner").is_some() {
                 v.set_field(
                     "businessOwner",
@@ -159,7 +170,7 @@ pub async fn create_object(
         }],
         audit: vec![],
     };
-    push_audit(&mut obj, "Создание объекта".into(), &user, None);
+    push_audit(&mut obj, "Create object".into(), &user, None);
     cx.objects.insert(obj.clone()).await?;
     if let Err(error) = crate::OBJECT_CREATED
         .emit(
@@ -169,7 +180,7 @@ pub async fn create_object(
         )
         .await
     {
-        tracing::error!(%error, "Не удалось опубликовать object.created");
+        tracing::error!(%error, "Failed to publish object.created");
     }
     svod_kernel::events::publish(
         &cx.platform,
@@ -177,7 +188,7 @@ pub async fn create_object(
             "object.created",
             obj.id,
             obj.code.clone(),
-            format!("Создан объект {}", obj.code),
+            format!("Object {} created", obj.code),
             user.name.clone(),
             super::now_str(),
         ),
@@ -187,7 +198,7 @@ pub async fn create_object(
 
 #[utoipa::path(
     get, path = "/api/v1/objects/{id}", tag = "objects",
-    description = "Карточка объекта с версиями и артефактами (с учётом видимости).",
+    description = "Object record with versions and artifacts (visibility applied).",
     params(("id" = Uuid, Path,)),
     responses((status = 200, body = ObjectDetail), (status = 401), (status = 403), (status = 404))
 )]
@@ -207,10 +218,15 @@ pub async fn get_object(
 
 #[utoipa::path(
     patch, path = "/api/v1/objects/{id}", tag = "objects",
-    description = "Изменить поля объекта; смена эксплуатационного статуса — только admin.",
+    description = "Update object fields; only an admin can change the operational status.",
     params(("id" = Uuid, Path,)),
     request_body = UpdateObjectRequest,
-    responses((status = 200, body = RegistryObject), (status = 401), (status = 403), (status = 404))
+    responses(
+        (status = 200, body = RegistryObject),
+        (status = 400, description = "Invalid UUID, JSON, or object fields",
+            content((String = "text/plain"), (svod_kernel::error::ErrorBody = "application/json"))),
+        (status = 401), (status = 403), (status = 404)
+    )
 )]
 pub async fn update_object(
     State(cx): State<CatalogCtx>,
@@ -248,14 +264,14 @@ pub async fn update_object(
         if let Some(v) = req.short_description {
             obj.short_description = v;
         }
-        // Двуязычность: применяем флаг и сливаем переводы полей объекта.
+        // Bilingual support: apply the flag and merge object field translations.
         if let Some(v) = req.bilingual {
             obj.bilingual = v;
         }
         if let Some(tr) = req.translations {
             models::merge_translations(&mut obj.translations, tr);
         }
-        // При двуязычной карточке английский вариант обязателен для каждого заполненного поля.
+        // For a bilingual object record, every populated field must have an English version.
         if obj.bilingual {
             let pairs = [
                 ("name", obj.name.as_str()),
@@ -264,7 +280,7 @@ pub async fn update_object(
             let miss = models::missing_en_translations(&pairs, &obj.translations, "en");
             if !miss.is_empty() {
                 return Err(AppError::BadRequest(format!(
-                    "При двуязычной карточке заполните английские варианты полей: {}",
+                    "For a bilingual record, fill in the English versions of these fields: {}",
                     miss.join(", ")
                 )));
             }
@@ -274,11 +290,7 @@ pub async fn update_object(
         {
             let from = obj.visibility;
             obj.visibility = v;
-            // Видимость объекта сама по себе доступа НЕ даёт: он считается по
-            // опубликованной версии. Пока
-            // менялось только поле объекта, администратор ставил «Для всех», у
-            // остальных не менялось ничего, и никакого сообщения об этом не было.
-            // Меняем то, что действительно решает.
+            // Readers' access depends on the published version's visibility, not this default.
             let mut touched = Vec::new();
             for ver in obj.versions.iter_mut() {
                 if ver.status == VersionStatus::Published && ver.visibility != v {
@@ -291,13 +303,13 @@ pub async fn update_object(
                     format!("{} → {}", from.label(), v.label())
                 } else {
                     format!(
-                        "{} → {}; опубликованные версии: {}",
+                        "{} → {}; published versions: {}",
                         from.label(),
                         v.label(),
                         touched.join(", ")
                     )
                 };
-                push_audit(obj, "Изменение видимости".into(), &user, Some(detail));
+                push_audit(obj, "Change visibility".into(), &user, Some(detail));
             }
         }
         if let Some(v) = req.operational_status {
@@ -305,12 +317,12 @@ pub async fn update_object(
             obj.operational_status = v;
             push_audit(
                 obj,
-                "Изменение эксплуатационного статуса объекта".into(),
+                "Change object operational status".into(),
                 &user,
                 Some(format!("{} → {}", from.label(), v.label())),
             );
         } else {
-            push_audit(obj, "Изменение карточки объекта".into(), &user, None);
+            push_audit(obj, "Change object record".into(), &user, None);
         }
         Ok(Json(view_for_user(obj.clone(), &user, &cx, access)))
     })
@@ -319,8 +331,8 @@ pub async fn update_object(
 
 #[utoipa::path(
     post, path = "/api/v1/objects/{id}/archive", tag = "objects",
-    description = "Архивировать объект: убрать из каталога (обратимо). Только администратор.",
-    params(("id" = Uuid, Path, description = "Идентификатор объекта")),
+    description = "Archive an object: remove it from the catalog (reversible). Administrator only.",
+    params(("id" = Uuid, Path, description = "Object ID")),
     responses((status = 200, body = RegistryObject), (status = 403), (status = 404))
 )]
 pub async fn archive_object(
@@ -335,7 +347,7 @@ pub async fn archive_object(
     mutate(&cx, id, |obj| {
         if obj.archived_at.is_none() {
             obj.archived_at = Some(now);
-            push_audit(obj, "Архивирование объекта".into(), &user, None);
+            push_audit(obj, "Archive object".into(), &user, None);
         }
         Ok(Json(VersionOutput::for_context(&cx).object(obj)))
     })
@@ -344,8 +356,8 @@ pub async fn archive_object(
 
 #[utoipa::path(
     post, path = "/api/v1/objects/{id}/unarchive", tag = "objects",
-    description = "Восстановить объект из архива (вернуть в каталог). Только администратор.",
-    params(("id" = Uuid, Path, description = "Идентификатор объекта")),
+    description = "Restore an object from the archive (return it to the catalog). Administrator only.",
+    params(("id" = Uuid, Path, description = "Object ID")),
     responses((status = 200, body = RegistryObject), (status = 403), (status = 404))
 )]
 pub async fn unarchive_object(
@@ -359,7 +371,7 @@ pub async fn unarchive_object(
     mutate(&cx, id, |obj| {
         if obj.archived_at.is_some() {
             obj.archived_at = None;
-            push_audit(obj, "Восстановление объекта из архива".into(), &user, None);
+            push_audit(obj, "Restore object from archive".into(), &user, None);
         }
         Ok(Json(VersionOutput::for_context(&cx).object(obj)))
     })
@@ -368,8 +380,8 @@ pub async fn unarchive_object(
 
 #[utoipa::path(
     delete, path = "/api/v1/objects/{id}", tag = "objects",
-    description = "Полное удаление объекта со всеми версиями/артефактами/аудитом (необратимо). Только администратор.",
-    params(("id" = Uuid, Path, description = "Идентификатор объекта")),
+    description = "Permanently delete an object with all its versions, artifacts, and audit history (irreversible). Administrator only.",
+    params(("id" = Uuid, Path, description = "Object ID")),
     responses((status = 204), (status = 403), (status = 404))
 )]
 pub async fn delete_object(

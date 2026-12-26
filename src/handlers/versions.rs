@@ -1,4 +1,4 @@
-//! Обработчики версий карточек и переходов жизненного цикла.
+//! Handlers for object versions and lifecycle transitions.
 use crate::CatalogCtx;
 use axum::{
     Json,
@@ -21,10 +21,11 @@ use svod_kernel::domain::schema::{FieldDescriptor, FieldKind};
 use svod_kernel::error::{ApiResult, AppError};
 use svod_kernel::session::CurrentUser;
 
-/// Параметр создания версии: `?major=true` — мажорный бамп (несовместимые
-/// изменения), иначе минорный инкремент.
+/// Version creation parameter: `?major=true` for a major bump (breaking changes); otherwise,
+/// increment the minor version.
 #[derive(Debug, Deserialize, utoipa::IntoParams)]
 #[serde(rename_all = "camelCase")]
+#[into_params(parameter_in = Query)]
 pub struct NewVersionQuery {
     #[serde(default)]
     pub major: bool,
@@ -32,9 +33,13 @@ pub struct NewVersionQuery {
 
 #[utoipa::path(
     post, path = "/api/v1/objects/{id}/versions", tag = "versions",
-    description = "Создать новую версию (правки опубликованного — только через новую версию).",
+    description = "Create a new version (changes to a published version must go through a new version).",
     params(("id" = Uuid, Path,), NewVersionQuery),
-    responses((status = 201, body = CardVersion), (status = 401), (status = 403), (status = 404))
+    responses(
+        (status = 201, body = CardVersion),
+        (status = 400, description = "Invalid UUID or major parameter", body = String, content_type = "text/plain"),
+        (status = 401), (status = 403), (status = 404)
+    )
 )]
 pub async fn create_version(
     State(cx): State<CatalogCtx>,
@@ -46,7 +51,7 @@ pub async fn create_version(
         return Err(AppError::Forbidden);
     }
     mutate(&cx, id, |obj| {
-        // Автор новой версии получает права владельца, которых персональный грант не даёт.
+        // Creating a version confers ownership, which a personal grant does not allow.
         if !access::full_access(obj, &user, &cx.schema) {
             return Err(AppError::Forbidden);
         }
@@ -77,9 +82,9 @@ pub async fn create_version(
         obj.versions.push(v.clone());
         push_audit(
             obj,
-            format!("Создание версии {}", label),
+            format!("Create version {}", label),
             &user,
-            Some(format!("на основе {base_label}")),
+            Some(format!("based on {base_label}")),
         );
         Ok((StatusCode::CREATED, Json(v)))
     })
@@ -88,7 +93,7 @@ pub async fn create_version(
 
 #[utoipa::path(
     delete, path = "/api/v1/objects/{id}/versions/{version_id}", tag = "versions",
-    description = "Удалить версию-черновик.",
+    description = "Delete a draft version.",
     params(("id" = Uuid, Path,), ("version_id" = Uuid, Path,)),
     responses((status = 204), (status = 401), (status = 403), (status = 404), (status = 409))
 )]
@@ -102,25 +107,25 @@ pub async fn delete_version(
     }
     mutate(&cx, id, |obj| {
         let v = obj.version(vid).ok_or(AppError::NotFound)?;
-        // Только автор версии или администратор.
+        // Only the version author or an administrator.
         if !user.can(svod_kernel::authz::caps::ADMIN) && v.created_by != user.sub {
             return Err(AppError::Forbidden);
         }
-        // Удалять можно только рабочие версии — черновик / на доработку
-        // (опубликованные и архивные хранят историю, на проверке — у модератора).
+        // Only work-in-progress versions can be deleted: draft / changes requested. Published and
+        // archived versions preserve history; versions under review are with the moderator.
         if !matches!(v.status, VersionStatus::Draft | VersionStatus::NeedsRework) {
             return Err(AppError::Conflict(
-                "Удалять можно только версии в статусе «черновик» или «на доработку»".into(),
+                "Only versions with “draft” or “changes requested” status can be deleted".into(),
             ));
         }
         if obj.versions.len() <= 1 {
             return Err(AppError::Conflict(
-                "Нельзя удалить единственную версию объекта".into(),
+                "Cannot delete the object's only version".into(),
             ));
         }
         let label = v.version_label.clone();
         obj.versions.retain(|x| x.id != vid);
-        push_audit(obj, format!("Удаление версии {}", label), &user, None);
+        push_audit(obj, format!("Delete version {}", label), &user, None);
         Ok(())
     })
     .await?;
@@ -129,7 +134,7 @@ pub async fn delete_version(
 
 #[utoipa::path(
     get, path = "/api/v1/objects/{id}/versions/{version_id}", tag = "versions",
-    description = "Версия со сведениями и артефактами (фильтр артефактов по видимости).",
+    description = "Version details and artifacts (artifacts filtered by visibility).",
     params(("id" = Uuid, Path,), ("version_id" = Uuid, Path,)),
     responses((status = 200, body = CardVersion), (status = 401), (status = 403), (status = 404))
 )]
@@ -151,10 +156,15 @@ pub async fn get_version(
 
 #[utoipa::path(
     patch, path = "/api/v1/objects/{id}/versions/{version_id}", tag = "versions",
-    description = "Править версию (только в статусах «черновик»/«на доработку»).",
+    description = "Edit a version (only in “draft” / “changes requested” status).",
     params(("id" = Uuid, Path,), ("version_id" = Uuid, Path,)),
     request_body = UpdateVersionRequest,
-    responses((status = 200, body = CardVersion), (status = 401), (status = 403), (status = 404), (status = 409))
+    responses(
+        (status = 200, body = CardVersion),
+        (status = 400, description = "Invalid UUID, JSON, or version fields",
+            content((String = "text/plain"), (svod_kernel::error::ErrorBody = "application/json"))),
+        (status = 401), (status = 403), (status = 404), (status = 409)
+    )
 )]
 pub async fn update_version(
     State(cx): State<CatalogCtx>,
@@ -167,30 +177,30 @@ pub async fn update_version(
     }
     mutate_with_access(&cx, id, &user, |obj, access| {
         let label;
-        // Что было до правки — снимаем ДО применения: сравнивать после уже не с
-        // чем, а хранить полную копию версии ради этого незачем.
+        // Capture the state before editing. After applying the change, there is nothing left to
+        // compare against, and storing a full copy of the version just for this is unnecessary.
         let mut changes: Vec<crate::audit_diff::FieldChange> = Vec::new();
         {
             let v = obj.version_mut(vid).ok_or(AppError::NotFound)?;
             if !is_editable(v.status) {
                 return Err(AppError::Conflict(
-                    "Версию можно редактировать только в статусах «черновик» или «на доработку»"
+                    "A version can only be edited with “draft” or “changes requested” status"
                         .into(),
                 ));
             }
-            // Продуктовые поля патчатся обобщённо по схеме: DTO их не перечисляет,
-            // неизвестные схеме ключи отвергаются, а тип значения сверяется с kind
-            // (раньше это гарантировали типы полей DTO).
+            // Product fields are patched generically according to the schema: the DTO does not
+            // enumerate them, keys unknown to the schema are rejected, and the value type is
+            // checked against `kind` (previously, DTO field types guaranteed this).
             {
                 let sc = &cx.schema;
                 for (name, val) in &req.data {
                     let Some(fd) = sc.field(name) else {
-                        return Err(AppError::BadRequest(format!("Неизвестное поле «{name}»")));
+                        return Err(AppError::BadRequest(format!("Unknown field “{name}”")));
                     };
                     if !valid_field_value(fd, val) {
                         return Err(AppError::BadRequest(format!(
-                            "Недопустимое значение поля «{}»",
-                            fd.label_ru
+                            "Invalid value for field “{}”",
+                            fd.display_label()
                         )));
                     }
                     let before = v.get_field(name);
@@ -199,7 +209,7 @@ pub async fn update_version(
                             return Err(AppError::Forbidden);
                         }
                         changes.push(crate::audit_diff::FieldChange {
-                            label: fd.label_ru.to_string(),
+                            label: fd.display_label().to_string(),
                             before: crate::audit_diff::value_str(&before),
                             after: crate::audit_diff::value_str(val),
                         });
@@ -208,24 +218,19 @@ pub async fn update_version(
                 }
             }
             if let Some(tr) = req.translations {
-                // Перевод — такое же содержимое карточки: читатель английской
-                // версии видит его вместо русского текста, и правка одного
-                // перевода в журнале обязана быть видна.
+                // Changes to translations must appear in the audit log even when the base value
+                // stays the same.
                 for (locale, field, before, after) in
                     crate::audit_diff::translation_changes(&v.translations, &tr)
                 {
                     let label = cx
                         .schema
                         .field(&field)
-                        .map(|f| f.label_ru.to_string())
+                        .map(|f| f.display_label().to_string())
                         .unwrap_or(field);
-                    // Единственная альтернативная локаль сейчас — английская;
-                    // для любой другой честнее показать код, чем угадывать.
-                    let lang = if locale == "en" {
-                        "английский"
-                    } else {
-                        &locale
-                    };
+                    // English is currently the only alternative locale; for any other locale,
+                    // showing the code is more honest than guessing.
+                    let lang = if locale == "en" { "English" } else { &locale };
                     changes.push(crate::audit_diff::FieldChange {
                         label: format!("{label} ({lang})"),
                         before: crate::audit_diff::value_str(&serde_json::Value::String(before)),
@@ -241,7 +246,7 @@ pub async fn update_version(
                     return Err(AppError::Forbidden);
                 }
                 changes.push(crate::audit_diff::FieldChange {
-                    label: "Видимость версии".into(),
+                    label: "Version visibility".into(),
                     before: v.visibility.label().into(),
                     after: x.label().into(),
                 });
@@ -251,7 +256,7 @@ pub async fn update_version(
         }
         push_version_audit(
             obj,
-            format!("Изменение версии {}", label),
+            format!("Edit version {}", label),
             &user,
             crate::audit_diff::render(&changes),
             Some(vid),
@@ -265,13 +270,13 @@ pub async fn update_version(
 
 #[utoipa::path(
     post, path = "/api/v1/objects/{id}/versions/{version_id}/actions", tag = "versions",
-    description = "Переход жизненного цикла версии (submit/approve/publish/…); права и валидация — на сервере.",
+    description = "Version lifecycle transition (submit/approve/publish/…); permissions and validation are enforced on the server.",
     params(("id" = Uuid, Path,), ("version_id" = Uuid, Path,)),
     request_body = ActionRequest,
     responses(
         (status = 200, body = CardVersion),
         (status = 401), (status = 403), (status = 404), (status = 409),
-        (status = 422, description = "Не заполнены обязательные поля", body = svod_kernel::error::ErrorBody)
+        (status = 422, description = "Required fields are missing", body = svod_kernel::error::ErrorBody)
     )
 )]
 pub async fn version_action(
@@ -289,18 +294,18 @@ pub async fn version_action(
     let (version, ev) = mutate_with_access(&cx, id, &user, |obj, access| {
         let otype = obj.object_type.clone();
         let bilingual = obj.bilingual;
-        // Статус до перехода — для записи «было → стало» в аудит.
+        // Capture the previous status for the audit entry without exposing hidden versions.
         let from_status = obj
             .version(vid)
             .filter(|v| access.can_read_version(obj, &user, v))
             .ok_or(AppError::NotFound)?
             .status;
-        // 1. Проверки допустимости перехода (immutable)
+        // 1. Validate the transition before mutating.
         {
             let v = obj.version(vid).ok_or(AppError::NotFound)?;
             if !s.from.contains(&v.status) {
                 return Err(AppError::Conflict(
-                    "Недопустимый переход для текущего статуса версии".into(),
+                    "Invalid transition for the current version status".into(),
                 ));
             }
             if !s.caps.iter().any(|c| user.can(c)) {
@@ -308,7 +313,8 @@ pub async fn version_action(
             }
             if action == VersionAction::Restore && v.published_at.is_none() {
                 return Err(AppError::Conflict(
-                    "Восстановить публикацию можно только для ранее опубликованной версии".into(),
+                    "Only a previously published version can be restored to published status"
+                        .into(),
                 ));
             }
             if s.requires_validation {
@@ -319,7 +325,7 @@ pub async fn version_action(
                 }
             }
         }
-        // Причину возврата сохраняем и без расширения замечаний.
+        // Save the reason for returning the version even without extended comments.
         let mut detail = format!("{} → {}", from_status.label(), s.to.label());
         if s.requires_note {
             let note = req
@@ -327,7 +333,7 @@ pub async fn version_action(
                 .as_ref()
                 .filter(|n| !n.body.trim().is_empty())
                 .ok_or_else(|| {
-                    AppError::BadRequest("Для возврата на доработку требуется замечание".into())
+                    AppError::BadRequest("A comment is required to send back for revision".into())
                 })?;
             if output.notes {
                 let v = obj.version_mut(vid).ok_or(AppError::NotFound)?;
@@ -345,13 +351,12 @@ pub async fn version_action(
                 detail.push_str(&note.body);
             }
         }
-        // 3. Побочные эффекты публикации/снятия с публикации на уровне объекта
+        // 3. Object-level side effects of publishing/unpublishing
         let now = today();
-        // Возврат из архива публикует ту же версию заново, поэтому побочные
-        // эффекты у него те же, что у публикации: прежняя опубликованная уходит
-        // в архив, указатель объекта переносится. Иначе объект остался бы без
-        // опубликованной версии, то есть невидимым, — а действие называется
-        // «Вернуть из архива».
+        // Restoring from the archive republishes the same version, so it has the same side effects
+        // as publishing: the previously published version is archived, and the object's pointer is
+        // moved. Otherwise, the object would have no published version and would be invisible,
+        // despite the action being called “Restore from archive.”
         if matches!(action, VersionAction::Publish | VersionAction::Restore) {
             if let Some(prev) = obj.current_published_version_id
                 && prev != vid
@@ -365,7 +370,7 @@ pub async fn version_action(
         if action == VersionAction::Unpublish && obj.current_published_version_id == Some(vid) {
             obj.current_published_version_id = None;
         }
-        // 4. Применение статуса к версии
+        // 4. Apply the status to the version
         {
             let v = obj.version_mut(vid).ok_or(AppError::NotFound)?;
             if action == VersionAction::Publish {
@@ -374,32 +379,30 @@ pub async fn version_action(
             if s.to == VersionStatus::Archived {
                 v.archived_at = Some(now);
             }
-            // Возврат из архива снимает отметку об архивации: иначе версия
-            // числилась бы опубликованной и одновременно заархивированной, а
-            // дата архивации осталась бы от снятия с публикации. Дату первой
-            // публикации не трогаем — она про то, когда карточку выпустили.
+            // Restoring from the archive clears the archive marker. Otherwise, the version would be
+            // both published and archived, and its archive date would still be the date it was
+            // unpublished. Leave the first publication date unchanged; it records when the object
+            // record was first released.
             if action == VersionAction::Restore {
                 v.archived_at = None;
             }
             v.status = s.to;
         }
-        // 5. Аудит + событие (live-updates) с персональной адресацией
+        // 5. Audit + event (live updates) with per-user addressing
         let mut version = obj.version(vid).ok_or(AppError::NotFound)?.clone();
         output.redact_for_user(&mut version, &user, access);
-        let audit_action = format!("{} — версия {}", s.label, version.version_label);
+        let audit_action = format!("{} — version {}", s.label, version.version_label);
         if s.requires_note && !output.notes {
             push_version_audit(obj, audit_action, &user, Some(detail), Some(vid));
         } else {
             push_audit(obj, audit_action, &user, Some(detail));
         }
 
-        // авторы объекта (для уведомлений о смене статуса их карточки)
+        // object authors (for notifications about status changes to their records)
         let mut authors: Vec<String> = obj.versions.iter().map(|v| v.created_by.clone()).collect();
         authors.sort();
         authors.dedup();
-        // В уведомлении человеку нужно НАЗВАНИЕ: код вроде SVC-2026-002 ничего
-        // не говорит тому, кто не держит реестр в голове. Код оставляем в
-        // скобках — по нему ищут и на него ссылаются в переписке.
+        // The code in parentheses identifies the object even when names match.
         let title = if obj.name.trim().is_empty() {
             obj.code.clone()
         } else {
@@ -409,15 +412,17 @@ pub async fn version_action(
             VersionAction::Submit => (
                 vec!["moderator".to_string(), "admin".to_string()],
                 vec![],
-                format!("Новая версия на проверку: {title}"),
+                format!("New version for review: {title}"),
             ),
-            VersionAction::Return => (vec![], authors, format!("{title} возвращён на доработку")),
-            VersionAction::Approve => (vec![], authors, format!("{title} согласован")),
-            VersionAction::Publish => (vec![], authors, format!("{title} опубликован")),
-            VersionAction::Unpublish => (vec![], authors, format!("{title} снят с публикации")),
+            VersionAction::Return => (vec![], authors, format!("{title} returned for revision")),
+            VersionAction::Approve => (vec![], authors, format!("{title} approved")),
+            VersionAction::Publish => (vec![], authors, format!("{title} published")),
+            VersionAction::Unpublish => (vec![], authors, format!("{title} unpublished")),
             _ => (vec![], vec![], format!("{title} — {}", s.label)),
         };
         let ev = svod_kernel::events::Event {
+            event_id: uuid::Uuid::new_v4(),
+            origin: None,
             kind: "version.status".into(),
             object_id: obj.id,
             version_id: Some(vid),
@@ -427,18 +432,18 @@ pub async fn version_action(
             occurred_at: super::now_str(),
             audience_roles,
             audience_users,
-            // Якорь ядра 0.1.3 («что именно произошло внутри объекта»): у каталога
-            // вложенных сущностей нет, событие и так адресует версию.
+            // Core anchor 0.1.3 (“what exactly happened inside the object”): the catalog has no
+            // nested entities, so the event already identifies the version.
             anchor: None,
         };
         Ok((version, ev))
     })
     .await?;
 
-    // Сохраняем персональные уведомления (история колокольчика), затем публикуем
-    // событие в шину live-обновлений. Порядок: запись истории не должна терять
-    // событие, поэтому персист — до broadcast. Материализация — за швом ядра
-    // (`events::notify`): реализацию регистрирует продукт (адресаты/почта).
+    // Persist personal notifications (bell history), then publish the event to the live updates
+    // bus. Order matters: the history entry must not miss the event, so persist before broadcast.
+    // Materialization happens behind the core boundary (`events::notify`): the product registers
+    // the implementation (recipients/email).
     svod_kernel::events::notify(&cx.platform, &ev, &user.sub).await;
     svod_kernel::events::publish(&cx.platform, ev);
     Ok(Json(version))

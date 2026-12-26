@@ -40,8 +40,7 @@ impl ObjectList<'_> {
             .filter(|(o, access)| (show_archived || o.archived_at.is_none()) && access.can_read())
             .map(|(o, access)| ListEntry::new(o, user, access))
             .inspect(|entry| {
-                // Как в фильтре каталога: все доступные подразделения, даже если
-                // карточки не прошли языковой или пользовательские фильтры.
+                // Include every accessible department before language and user filters run.
                 let department = entry.object.department.as_str();
                 if catalog && !department.is_empty() {
                     departments.insert(department);
@@ -181,7 +180,7 @@ struct Filters<'a> {
     campus: Option<&'a str>,
     department: Option<&'a str>,
     visibility: Option<Visibility>,
-    // У старой ручки нет языковых правил, поиск использует только исходное название.
+    // The old endpoint has no language rules; search uses only the original name.
     locale: Option<CatalogLocale>,
 }
 

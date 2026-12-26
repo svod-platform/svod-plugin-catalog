@@ -1,13 +1,11 @@
-//! Демо-данные каталога. Что считать демо-содержимым — знание каталога, а не
-//! оболочки продукта: он же наполняет ими пустое хранилище при старте
-//! (`Plugin::provide_ports`).
+//! Catalog demo data. What counts as demo content is catalog knowledge, not application-shell
+//! knowledge: the catalog also populates an empty store at startup (`Plugin::provide_ports`).
 use crate::store::*;
 use jiff::civil::date as d;
 use svod_kernel::domain::models::Translations;
 use uuid::Uuid;
 
-/// Продуктовые поля демо-версии: `json!({...})` → карта для `CardVersion::data`
-/// (фаза 4, шаг 7 — состав полей задаёт схема продукта, а не тип версии).
+/// Demo version fields in `CardVersion::data` format.
 fn json_map(v: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
     match v {
         serde_json::Value::Object(m) => m,
@@ -15,7 +13,7 @@ fn json_map(v: serde_json::Value) -> serde_json::Map<String, serde_json::Value> 
     }
 }
 
-/// Английские переводы полей для двуязычного демо-объекта.
+/// English field translations for the bilingual demo object.
 fn tr_en(pairs: &[(&str, &str)]) -> Translations {
     let en: std::collections::BTreeMap<String, String> = pairs
         .iter()
@@ -59,25 +57,25 @@ pub fn seed() -> Vec<RegistryObject> {
 
     let mut out = Vec::new();
 
-    // 1. ИИ-сервис, опубликован публично (две версии: архив 1.0 + опубл. 1.1)
+    // 1. Public object with archived version 1.0 and published version 1.1.
     let svc14_v1 = Uuid::new_v4();
     let svc14_v2 = Uuid::new_v4();
     out.push(RegistryObject {
         id: Uuid::new_v4(),
         code: "SVC-2026-014".into(),
         object_type: ObjectType::new("ai_service"),
-        name: "Ассистент абитуриента «Вышка.Помощник»".into(),
-        department: "Дирекция по онлайн-обучению".into(),
-        campus: Some("НИУ ВШЭ - Москва".into()),
-        owner: "А. И. Смирнова".into(),
+        name: "Applicant Assistant".into(),
+        department: "Online Learning Directorate".into(),
+        campus: Some("Example University — Moscow".into()),
+        owner: "A. I. Smirnova".into(),
         operational_status: Production,
         visibility: Public,
         short_description:
-            "Диалоговый сервис для ответов абитуриентам по программам, срокам и условиям поступления."
+            "Conversational service answering applicants’ questions about programs, deadlines, and admission requirements."
                 .into(),
         bilingual: true,
         translations: tr_en(&[
-            ("name", "Applicant Assistant «HSE.Helper»"),
+            ("name", "Applicant Assistant"),
             (
                 "shortDescription",
                 "Conversational service answering applicants about programmes, deadlines and admission terms.",
@@ -103,12 +101,12 @@ pub fn seed() -> Vec<RegistryObject> {
                 artifacts: vec![],
                 notes: vec![],
                 data: json_map(serde_json::json!({
-                    "purpose": "Первичный запуск ассистента для приёмной кампании 2026.",
-                    "businessOwner": "А. И. Смирнова",
-                    "technicalOwner": "Д. П. Орлов",
-                    "deploymentZone": "Внутренний контур НИУ ВШЭ",
-                    "interfaces": ["REST API", "Веб-виджет"],
-                    "exposureType": "Внешний (публичный)",
+                    "purpose": "Initial launch of the assistant for the 2026 admissions campaign.",
+                    "businessOwner": "A. I. Smirnova",
+                    "technicalOwner": "D. P. Orlov",
+                    "deploymentZone": "Internal environment of Example University",
+                    "interfaces": ["REST API", "Web widget"],
+                    "exposureType": "External (public)",
                     "usedModels": ["MDL-2026-003"],
                 })),
             },
@@ -124,66 +122,66 @@ pub fn seed() -> Vec<RegistryObject> {
                 created_at: d(2026, 4, 18),
                 published_at: Some(d(2026, 5, 20)),
                 archived_at: None,
-                artifacts: vec![ art(Documentation, "Руководство по эксплуатации", "https://wiki.hse.ru/svc-2026-014/ops", InternalRestricted), art(ApiSpec, "OpenAPI-спецификация", "https://api.hse.ru/svc-2026-014/openapi.json", Authenticated), art(Metrics, "Дашборд эксплуатационных метрик", "https://grafana.hse.ru/d/svc-2026-014", InternalRestricted), ],
+                artifacts: vec![ art(Documentation, "Operations manual", "https://wiki.example.org/svc-2026-014/ops", InternalRestricted), art(ApiSpec, "OpenAPI specification", "https://api.example.org/svc-2026-014/openapi.json", Authenticated), art(Metrics, "Operational metrics dashboard", "https://grafana.example.org/d/svc-2026-014", InternalRestricted), ],
                 notes: vec![],
                 data: json_map(serde_json::json!({
-                    "purpose": "Добавлены сценарии по программам двойных дипломов и обновлён регламент эскалации.",
-                    "targetUsers": "Абитуриенты и сотрудники приёмной комиссии.",
-                    "useCases": "Ответы на вопросы поступления; маршрутизация к нужному сервису.",
-                    "prohibitedUses": "Не для юридически значимых решений о зачислении.",
-                    "expectedOutcome": "Быстрые и единообразные ответы абитуриентам.",
-                    "applicabilityBounds": "Только тематика приёмной кампании; не для учебного консультирования.",
-                    "inputDataTypes": "Текстовый запрос абитуриента.",
-                    "inputDataDescription": "Свободные вопросы о программах и поступлении.",
-                    "outputDataTypes": "Текстовый ответ со ссылками.",
-                    "outputDataDescription": "Справочный ответ и маршрутизация к нужному сервису.",
-                    "sensitiveDataCategories": "Контактные данные абитуриента.",
+                    "purpose": "Added scenarios for double-degree programs and updated the escalation procedure.",
+                    "targetUsers": "Applicants and admissions staff.",
+                    "useCases": "Answers to admissions questions; routing to the appropriate service.",
+                    "prohibitedUses": "Not for legally binding admission decisions.",
+                    "expectedOutcome": "Fast, consistent answers for applicants.",
+                    "applicabilityBounds": "Admissions campaign topics only; not for academic advising.",
+                    "inputDataTypes": "Applicant’s text query.",
+                    "inputDataDescription": "Open-ended questions about programs and admissions.",
+                    "outputDataTypes": "Text response with links.",
+                    "outputDataDescription": "Informational answer and routing to the appropriate service.",
+                    "sensitiveDataCategories": "Applicant contact details.",
                     "personalData": true,
                     "riskLevel": "medium",
                     "humanOversight": "on_loop",
-                    "tags": ["чат-бот", "приёмная кампания", "NLP"],
-                    "changeReason": "Расширение на программы двойных дипломов.",
-                    "supportProcess": "Обращения через дирекцию по онлайн-обучению, отклик в течение суток.",
-                    "securityRequirements": "Аутентификация ЕЛК; журналирование обращений.",
-                    "externalComponentConstraints": "Только внутренние сервисы НИУ ВШЭ.",
-                    "criticalDependencies": ["ЕЛК", "MDL-2026-003"],
-                    "modelUsageMode": "Синхронный вызов модели на каждый запрос пользователя.",
-                    "serviceUserRoles": ["Абитуриент", "Оператор приёмной комиссии"],
-                    "inputValidation": "Ограничение длины запроса; фильтрация недопустимого содержимого.",
-                    "modelFailureBehavior": "При недоступности модели — сообщение и передача оператору.",
-                    "userActionLogging": "Журналируются обращения и выданные ответы (без ПДн в теле лога).",
-                    "capacityLimits": "До 20 запросов в минуту на пользователя.",
-                    "businessOwner": "А. И. Смирнова",
-                    "technicalOwner": "Д. П. Орлов",
-                    "deploymentZone": "Внутренний контур НИУ ВШЭ",
-                    "interfaces": ["REST API", "Веб-виджет", "Telegram-бот"],
-                    "exposureType": "Внешний (публичный)",
+                    "tags": ["chatbot", "admissions campaign", "NLP"],
+                    "changeReason": "Expansion to double-degree programs.",
+                    "supportProcess": "Requests handled by the Online Learning Directorate, with a response within one business day.",
+                    "securityRequirements": "OIDC authentication; request logging.",
+                    "externalComponentConstraints": "Internal services only.",
+                    "criticalDependencies": ["SSO", "MDL-2026-003"],
+                    "modelUsageMode": "Synchronous model call for each user request.",
+                    "serviceUserRoles": ["Applicant", "Admissions officer"],
+                    "inputValidation": "Request length limit; filtering of disallowed content.",
+                    "modelFailureBehavior": "If the model is unavailable, show a message and hand off to an operator.",
+                    "userActionLogging": "Requests and responses are logged (no personal data in log entries).",
+                    "capacityLimits": "Up to 20 requests per minute per user.",
+                    "businessOwner": "A. I. Smirnova",
+                    "technicalOwner": "D. P. Orlov",
+                    "deploymentZone": "Internal environment of Example University",
+                    "interfaces": ["REST API", "Web widget", "Telegram bot"],
+                    "exposureType": "External (public)",
                     "usedModels": ["MDL-2026-003", "MDL-2026-011"],
                 })),
             },
         ],
         audit: vec![
-            ev("Публикация версии 1.1", "m.koroleva", "Модератор", "2026-05-20 12:45"),
-            ev("Создание версии 1.1", "d.orlov", "Автор", "2026-04-18 09:30"),
-            ev("Публикация версии 1.0", "m.koroleva", "Модератор", "2026-02-01 16:02"),
-            ev("Создание объекта", "d.orlov", "Автор", "2026-01-12 10:14"),
+            ev("Publish version 1.1", "m.koroleva", "Moderator", "2026-05-20 12:45"),
+            ev("Create version 1.1", "d.orlov", "Author", "2026-04-18 09:30"),
+            ev("Publish version 1.0", "m.koroleva", "Moderator", "2026-02-01 16:02"),
+            ev("Create object", "d.orlov", "Author", "2026-01-12 10:14"),
         ],
     });
 
-    // 2. Модель, опубликована для авторизованных
+    // 2. Object available after sign-in.
     let mdl3_v = Uuid::new_v4();
     out.push(RegistryObject {
         id: Uuid::new_v4(),
         code: "MDL-2026-003".into(),
         object_type: ObjectType::new("model"),
-        name: "Классификатор обращений абитуриентов".into(),
-        department: "Центр искусственного интеллекта".into(),
-        campus: Some("НИУ ВШЭ - Москва".into()),
-        owner: "К. В. Зайцев".into(),
+        name: "Applicant request classifier".into(),
+        department: "AI Center".into(),
+        campus: Some("Example University — Moscow".into()),
+        owner: "K. V. Zaitsev".into(),
         operational_status: Production,
         visibility: Authenticated,
         short_description:
-            "Модель классификации входящих обращений по 18 тематическим категориям приёмной кампании."
+            "Model for classifying incoming requests into 18 admissions campaign topic categories."
                 .into(),
         bilingual: false,
         translations: Translations::new(),
@@ -192,66 +190,83 @@ pub fn seed() -> Vec<RegistryObject> {
         updated_at: d(2026, 3, 11),
         archived_at: None,
         versions: vec![CardVersion {
-                created_by_name: None,
-                id: mdl3_v,
-                version_label: "2.3".into(),
-                status: VersionStatus::Published,
-                visibility: Authenticated,
-                translations: Translations::new(),
-                based_on_version_id: None,
-                created_by: "i.lebedev".into(),
-                created_at: d(2026, 2, 20),
-                published_at: Some(d(2026, 3, 11)),
-                archived_at: None,
-                artifacts: vec![ art(ModelCard, "Карточка модели", "https://wiki.hse.ru/mdl-2026-003/card", Authenticated), art(TestReport, "Отчёт о тестировании качества", "https://wiki.hse.ru/mdl-2026-003/eval", InternalRestricted), ],
-                notes: vec![],
-                data: json_map(serde_json::json!({
-                    "purpose": "Дообучение на данных кампании 2025, расширение до 18 категорий.",
-                    "architecture": "Трансформер (энкодер), дообученный ruBERT.",
-                    "baseModel": "ruBERT-base",
-                    "modelProvider": "НИУ ВШЭ, Центр искусственного интеллекта",
-                    "modelLicense": "Apache-2.0",
-                    "licenseConstraints": "Только для внутренних задач НИУ ВШЭ.",
-                    "supportedLanguages": ["Русский"],
-                    "supportedModalities": ["Текст"],
-                    "modelArtifactVersion": "2.3.1",
-                    "artifactLocation": "registry.hse.ru/models/mdl-2026-003:2.3.1",
-                    "artifactFormat": "SafeTensors",
-                    "infrastructureRequirements": "GPU 16 ГБ, CUDA 12; ~2 ГБ дискового пространства.",
-                    "trainingDate": "2026-02-20",
-                    "trainingData": "Обезличенные обращения приёмной кампании 2025 (~120 тыс.).",
-                    "testData": "Отложенная выборка 2025 (~12 тыс.), стратификация по темам.",
-                    "modelMetrics": "F1-macro 0.91; accuracy 0.93 на 18 категориях.",
-                    "biasNotes": "Возможна недооценка редких тем (<1% выборки).",
-                    "businessOwner": "К. В. Зайцев",
-                    "technicalOwner": "И. С. Лебедев",
-                    "deploymentZone": "GPU-кластер НИУ ВШЭ",
-                    "modelClass": "Классификация текста (transformer)",
-                    "modelOrigin": "Дообучение ruBERT",
-                    "usedByServices": ["SVC-2026-014"],
-                })),
-            }],
+            created_by_name: None,
+            id: mdl3_v,
+            version_label: "2.3".into(),
+            status: VersionStatus::Published,
+            visibility: Authenticated,
+            translations: Translations::new(),
+            based_on_version_id: None,
+            created_by: "i.lebedev".into(),
+            created_at: d(2026, 2, 20),
+            published_at: Some(d(2026, 3, 11)),
+            archived_at: None,
+            artifacts: vec![
+                art(
+                    ModelCard,
+                    "Model card",
+                    "https://wiki.example.org/mdl-2026-003/card",
+                    Authenticated,
+                ),
+                art(
+                    TestReport,
+                    "Quality testing report",
+                    "https://wiki.example.org/mdl-2026-003/eval",
+                    InternalRestricted,
+                ),
+            ],
+            notes: vec![],
+            data: json_map(serde_json::json!({
+                "purpose": "Fine-tuned on 2025 campaign data, expanded to 18 categories.",
+                "architecture": "Transformer (encoder) fine-tuned from ruBERT.",
+                "baseModel": "ruBERT-base",
+                "modelProvider": "Example University, AI Center",
+                "modelLicense": "Apache-2.0",
+                "licenseConstraints": "For internal use only.",
+                "supportedLanguages": ["Russian"],
+                "supportedModalities": ["Text"],
+                "modelArtifactVersion": "2.3.1",
+                "artifactLocation": "registry.example.org/models/mdl-2026-003:2.3.1",
+                "artifactFormat": "SafeTensors",
+                "infrastructureRequirements": "16 GB GPU, CUDA 12; ~2 GB disk space.",
+                "trainingDate": "2026-02-20",
+                "trainingData": "De-identified 2025 admissions campaign requests (~120,000).",
+                "testData": "Held-out 2025 sample (~12,000), stratified by topic.",
+                "modelMetrics": "F1-macro 0.91; accuracy 0.93 across 18 categories.",
+                "biasNotes": "Rare topics (<1% of sample) may be underrepresented.",
+                "businessOwner": "K. V. Zaitsev",
+                "technicalOwner": "I. S. Lebedev",
+                "deploymentZone": "GPU cluster",
+                "modelClass": "Text classification (transformer)",
+                "modelOrigin": "ruBERT fine-tuning",
+                "usedByServices": ["SVC-2026-014"],
+            })),
+        }],
         audit: vec![
-            ev("Публикация версии 2.3", "m.koroleva", "Модератор", "2026-03-11 14:05"),
-            ev("Создание объекта", "i.lebedev", "Автор", "2026-01-05 11:20"),
+            ev(
+                "Publish version 2.3",
+                "m.koroleva",
+                "Moderator",
+                "2026-03-11 14:05",
+            ),
+            ev("Create object", "i.lebedev", "Author", "2026-01-05 11:20"),
         ],
     });
 
-    // 3. ИИ-сервис на проверке (нет опубликованной версии) + замечание
+    // 3. Version under review with a remark; no published versions.
     let svc27_v = Uuid::new_v4();
     out.push(RegistryObject {
         id: Uuid::new_v4(),
         code: "SVC-2026-027".into(),
         object_type: ObjectType::new("ai_service"),
-        name: "Сервис проверки выпускных работ на заимствования".into(),
-        department: "Учебный офис".into(),
-        campus: Some("НИУ ВШЭ - Санкт-Петербург".into()),
-        owner: "Н. А. Громова".into(),
+        name: "Thesis plagiarism checker".into(),
+        department: "Academic Office".into(),
+        campus: Some("Example University — St. Petersburg".into()),
+        owner: "N. A. Gromova".into(),
         operational_status: Pilot,
         visibility: InternalRestricted,
         short_description:
-            "Сервис семантического анализа выпускных квалификационных работ на некорректные заимствования."
-                .into(),
+            "Service for semantic analysis of graduate theses to detect improper reuse.".into(),
         bilingual: false,
         translations: Translations::new(),
         current_published_version_id: None,
@@ -259,51 +274,73 @@ pub fn seed() -> Vec<RegistryObject> {
         updated_at: d(2026, 5, 28),
         archived_at: None,
         versions: vec![CardVersion {
-                created_by_name: None,
-                id: svc27_v,
-                version_label: "0.9".into(),
-                status: VersionStatus::InReview,
-                visibility: InternalRestricted,
-                translations: Translations::new(),
-                based_on_version_id: None,
-                created_by: "p.vasilev".into(),
-                created_at: d(2026, 5, 15),
-                published_at: None,
-                archived_at: None,
-                artifacts: vec![art( Repository, "Репозиторий сервиса", "https://git.hse.ru/ai/svc-2026-027", InternalRestricted, )],
-                notes: vec![ReviewNote { id: Uuid::new_v4(), section: Some("Артефакты и связанные материалы".into()), field: None, body: "Не приложен отчёт о нагрузочном тестировании. Добавьте перед публикацией.".into(), state: NoteState::Open, created_by: "m.koroleva".into(), created_at: "2026-05-27 10:10".into(), }],
-                data: json_map(serde_json::json!({
-                    "purpose": "Пилотная версия для факультета компьютерных наук.",
-                    "businessOwner": "Н. А. Громова",
-                    "technicalOwner": "П. Р. Васильев",
-                    "deploymentZone": "Внутренний контур НИУ ВШЭ",
-                    "interfaces": ["REST API"],
-                    "exposureType": "Внутренний",
-                    "usedModels": ["MDL-2026-011"],
-                })),
+            created_by_name: None,
+            id: svc27_v,
+            version_label: "0.9".into(),
+            status: VersionStatus::InReview,
+            visibility: InternalRestricted,
+            translations: Translations::new(),
+            based_on_version_id: None,
+            created_by: "p.vasilev".into(),
+            created_at: d(2026, 5, 15),
+            published_at: None,
+            archived_at: None,
+            artifacts: vec![art(
+                Repository,
+                "Service repository",
+                "https://git.example.org/ai/svc-2026-027",
+                InternalRestricted,
+            )],
+            notes: vec![ReviewNote {
+                id: Uuid::new_v4(),
+                section: Some("Artifacts and related materials".into()),
+                field: None,
+                body: "Load test report not attached. Add it before publishing.".into(),
+                state: NoteState::Open,
+                created_by: "m.koroleva".into(),
+                created_at: "2026-05-27 10:10".into(),
             }],
+            data: json_map(serde_json::json!({
+                "purpose": "Pilot version for the School of Computer Science.",
+                "businessOwner": "N. A. Gromova",
+                "technicalOwner": "P. R. Vasiliev",
+                "deploymentZone": "Internal environment of Example University",
+                "interfaces": ["REST API"],
+                "exposureType": "Internal",
+                "usedModels": ["MDL-2026-011"],
+            })),
+        }],
         audit: vec![
-            ev("Начало проверки версии 0.9", "m.koroleva", "Модератор", "2026-05-27 09:55"),
-            ev("Передача версии 0.9 на проверку", "p.vasilev", "Автор", "2026-05-26 17:40"),
-            ev("Создание объекта", "p.vasilev", "Автор", "2026-03-02 13:00"),
+            ev(
+                "Version 0.9 review started",
+                "m.koroleva",
+                "Moderator",
+                "2026-05-27 09:55",
+            ),
+            ev(
+                "Version 0.9 submitted for review",
+                "p.vasilev",
+                "Author",
+                "2026-05-26 17:40",
+            ),
+            ev("Create object", "p.vasilev", "Author", "2026-03-02 13:00"),
         ],
     });
 
-    // 4. Модель, опубликована для авторизованных
+    // 4. Object available after sign-in.
     let mdl11_v = Uuid::new_v4();
     out.push(RegistryObject {
         id: Uuid::new_v4(),
         code: "MDL-2026-011".into(),
         object_type: ObjectType::new("model"),
-        name: "Эмбеддинг-модель русскоязычных академических текстов".into(),
-        department: "Центр искусственного интеллекта".into(),
-        campus: Some("НИУ ВШЭ - Москва".into()),
-        owner: "К. В. Зайцев".into(),
+        name: "Russian academic text embedding model".into(),
+        department: "AI Center".into(),
+        campus: Some("Example University — Moscow".into()),
+        owner: "K. V. Zaitsev".into(),
         operational_status: Production,
         visibility: Authenticated,
         short_description:
-            "Модель построения векторных представлений академических текстов на русском языке."
-                .into(),
+            "Model for generating vector representations of academic texts in Russian.".into(),
         bilingual: false,
         translations: Translations::new(),
         current_published_version_id: Some(mdl11_v),
@@ -324,46 +361,47 @@ pub fn seed() -> Vec<RegistryObject> {
             archived_at: None,
             artifacts: vec![art(
                 ModelCard,
-                "Карточка модели",
-                "https://wiki.hse.ru/mdl-2026-011/card",
+                "Model card",
+                "https://wiki.example.org/mdl-2026-011/card",
                 Authenticated,
             )],
             notes: vec![],
             data: json_map(serde_json::json!({
-                "purpose": "Базовая эмбеддинг-модель для поиска и сопоставления текстов.",
-                "businessOwner": "К. В. Зайцев",
-                "technicalOwner": "И. С. Лебедев",
-                "deploymentZone": "GPU-кластер НИУ ВШЭ",
-                "modelClass": "Эмбеддинги текста",
-                "modelOrigin": "Собственное обучение",
+                "purpose": "Base embedding model for text search and matching.",
+                "businessOwner": "K. V. Zaitsev",
+                "technicalOwner": "I. S. Lebedev",
+                "deploymentZone": "GPU cluster",
+                "modelClass": "Text embeddings",
+                "modelOrigin": "Custom training",
                 "usedByServices": ["SVC-2026-014", "SVC-2026-027"],
             })),
         }],
         audit: vec![
             ev(
-                "Публикация версии 1.2",
+                "Version 1.2 published",
                 "m.koroleva",
-                "Модератор",
+                "Moderator",
                 "2026-04-09 15:30",
             ),
-            ev("Создание объекта", "i.lebedev", "Автор", "2026-02-01 10:00"),
+            ev("Create object", "i.lebedev", "Author", "2026-02-01 10:00"),
         ],
     });
 
-    // 5. ИИ-сервис в черновике (нет публикации)
+    // 5. Draft with no publications.
     let svc31_v = Uuid::new_v4();
     out.push(RegistryObject {
         id: Uuid::new_v4(),
         code: "SVC-2026-031".into(),
         object_type: ObjectType::new("ai_service"),
-        name: "Помощник преподавателя по подготовке материалов".into(),
-        department: "Институт образования".into(),
-        campus: Some("НИУ ВШЭ - Нижний Новгород".into()),
-        owner: "Е. М. Соколова".into(),
+        name: "Teaching assistant for preparing materials".into(),
+        department: "Education Institute".into(),
+        campus: Some("Example University - Nizhny Novgorod".into()),
+        owner: "E. M. Sokolova".into(),
         operational_status: InDevelopment,
         visibility: AuthorAdminOnly,
         short_description:
-            "Сервис генерации черновиков учебных материалов и тестовых заданий по силлабусу.".into(),
+            "Service for generating draft teaching materials and test questions from a syllabus."
+                .into(),
         bilingual: false,
         translations: Translations::new(),
         current_published_version_id: None,
@@ -371,43 +409,47 @@ pub fn seed() -> Vec<RegistryObject> {
         updated_at: d(2026, 5, 29),
         archived_at: None,
         versions: vec![CardVersion {
-                created_by_name: None,
-                id: svc31_v,
-                version_label: "0.1".into(),
-                status: VersionStatus::Draft,
-                visibility: AuthorAdminOnly,
-                translations: Translations::new(),
-                based_on_version_id: None,
-                created_by: "e.sokolova".into(),
-                created_at: d(2026, 5, 10),
-                published_at: None,
-                archived_at: None,
-                artifacts: vec![],
-                notes: vec![],
-                data: json_map(serde_json::json!({
-                    "purpose": "Черновик карточки, идёт заполнение обязательных полей.",
-                    "businessOwner": "Е. М. Соколова",
-                    "deploymentZone": "Внутренний контур НИУ ВШЭ",
-                    "exposureType": "Внутренний",
-                })),
-            }],
-        audit: vec![ev("Создание объекта", "e.sokolova", "Автор", "2026-05-10 12:00")],
+            created_by_name: None,
+            id: svc31_v,
+            version_label: "0.1".into(),
+            status: VersionStatus::Draft,
+            visibility: AuthorAdminOnly,
+            translations: Translations::new(),
+            based_on_version_id: None,
+            created_by: "e.sokolova".into(),
+            created_at: d(2026, 5, 10),
+            published_at: None,
+            archived_at: None,
+            artifacts: vec![],
+            notes: vec![],
+            data: json_map(serde_json::json!({
+                "purpose": "Card draft; required fields are being filled in.",
+                "businessOwner": "E. M. Sokolova",
+                "deploymentZone": "Internal environment of Example University",
+                "exposureType": "Internal",
+            })),
+        }],
+        audit: vec![ev(
+            "Create object",
+            "e.sokolova",
+            "Author",
+            "2026-05-10 12:00",
+        )],
     });
-
-    // 6. Модель, опубликована с внутренней видимостью (скрыта от читателя)
+    // 6. Internal publication hidden from readers.
     let mdl44_v = Uuid::new_v4();
     out.push(RegistryObject {
         id: Uuid::new_v4(),
         code: "MDL-2025-044".into(),
         object_type: ObjectType::new("model"),
-        name: "Модель прогноза оттока слушателей ДПО".into(),
-        department: "Дирекция по онлайн-обучению".into(),
-        campus: Some("НИУ ВШЭ - Москва".into()),
-        owner: "А. И. Смирнова".into(),
+        name: "Continuing education learner attrition prediction model".into(),
+        department: "Online Learning Directorate".into(),
+        campus: Some("Example University — Moscow".into()),
+        owner: "A. I. Smirnova".into(),
         operational_status: Suspended,
         visibility: InternalRestricted,
         short_description:
-            "Модель прогнозирования вероятности оттока слушателей программ дополнительного образования."
+            "Model for predicting the likelihood of attrition among continuing education program learners."
                 .into(),
         bilingual: false,
         translations: Translations::new(),
@@ -430,18 +472,18 @@ pub fn seed() -> Vec<RegistryObject> {
                 artifacts: vec![],
                 notes: vec![],
                 data: json_map(serde_json::json!({
-                    "purpose": "Прогноз оттока для программ ДПО на горизонте 30 дней.",
-                    "businessOwner": "А. И. Смирнова",
-                    "technicalOwner": "Д. П. Орлов",
-                    "deploymentZone": "Внутренний контур НИУ ВШЭ",
-                    "modelClass": "Бинарная классификация (gradient boosting)",
-                    "modelOrigin": "Собственное обучение",
+                    "purpose": "Attrition forecast for continuing education programs over a 30-day horizon.",
+                    "businessOwner": "A. I. Smirnova",
+                    "technicalOwner": "D. P. Orlov",
+                    "deploymentZone": "Internal environment of Example University",
+                    "modelClass": "Binary classification (gradient boosting)",
+                    "modelOrigin": "Custom training",
                 })),
             }],
         audit: vec![
-            ev("Приостановка эксплуатации", "admin", "Администратор", "2026-03-01 10:00"),
-            ev("Публикация версии 1.0", "m.koroleva", "Модератор", "2025-11-12 16:00"),
-            ev("Создание объекта", "d.orlov", "Автор", "2025-09-14 09:00"),
+            ev("Suspension of service", "admin", "Administrator", "2026-03-01 10:00"),
+            ev("Publish version 1.0", "m.koroleva", "Moderator", "2025-11-12 16:00"),
+            ev("Create object", "d.orlov", "Author", "2025-09-14 09:00"),
         ],
     });
 

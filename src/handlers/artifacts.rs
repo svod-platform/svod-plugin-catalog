@@ -1,4 +1,4 @@
-//! Обработчики связанных артефактов версии.
+//! Handlers for version artifacts.
 use crate::CatalogCtx;
 use axum::{
     Json,
@@ -12,14 +12,15 @@ use crate::dto::CreateArtifactRequest;
 use crate::lifecycle::is_editable;
 use crate::store::{ArtifactState, VersionArtifact};
 use svod_kernel::error::{ApiResult, AppError};
+use svod_kernel::linkcheck::LinkHealth;
 use svod_kernel::session::CurrentUser;
 
 #[utoipa::path(
     post, path = "/api/v1/objects/{id}/versions/{version_id}/artifacts", tag = "artifacts",
-    description = "Добавить артефакт-ссылку к версии (HTTPS; http — только admin).",
+    description = "Add an artifact link to a version (HTTPS; HTTP only for admins).",
     params(("id" = Uuid, Path,), ("version_id" = Uuid, Path,)),
     request_body = CreateArtifactRequest,
-    responses((status = 201, body = VersionArtifact), (status = 401), (status = 403), (status = 404), (status = 409))
+    responses((status = 201, body = VersionArtifact), (status = 400), (status = 401), (status = 403), (status = 404), (status = 409))
 )]
 pub async fn add_artifact(
     State(cx): State<CatalogCtx>,
@@ -32,16 +33,15 @@ pub async fn add_artifact(
     }
     if req.title.trim().is_empty() || req.url.trim().is_empty() {
         return Err(AppError::BadRequest(
-            "Наименование и адрес ресурса обязательны".into(),
+            "Resource name and address are required".into(),
         ));
     }
-    // HTTP запрещён — только HTTPS; незащищённый http:// может задать лишь админ.
+    // HTTP is forbidden; only HTTPS is allowed. Only an admin can set an insecure `http://` URL.
     if req.url.trim().to_ascii_lowercase().starts_with("http://")
         && !user.can(svod_kernel::authz::caps::ADMIN)
     {
         return Err(AppError::BadRequest(
-            "HTTP-ссылки запрещены — используйте HTTPS (http может задать только администратор)"
-                .into(),
+            "HTTP links are prohibited — use HTTPS (only an administrator can set http)".into(),
         ));
     }
     mutate_with_access(&cx, id, &user, |obj, _| {
@@ -51,7 +51,7 @@ pub async fn add_artifact(
             let v = obj.version_mut(vid).ok_or(AppError::NotFound)?;
             if !is_editable(v.status) {
                 return Err(AppError::Conflict(
-                    "Версия не редактируется в текущем статусе".into(),
+                    "Version cannot be edited in the current status".into(),
                 ));
             }
             let a = VersionArtifact {
@@ -68,7 +68,7 @@ pub async fn add_artifact(
         }
         push_audit(
             obj,
-            format!("Добавлен артефакт «{}» — версия {}", art.title, label),
+            format!("Artifact “{}” added — version {}", art.title, label),
             &user,
             None,
         );
@@ -77,21 +77,52 @@ pub async fn add_artifact(
     .await
 }
 
-/// Проверка доступности ссылок артефактов версии (по запросу). Owner/staff/делегат
-/// — чтобы ограничить SSRF-поверхность доверенными пользователями. Результат не
-/// персистится (первая итерация) — отдаётся вызывающему.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+enum ArtifactLinkStatus {
+    Ok,
+    Broken,
+    Unreachable,
+    Timeout,
+    Blocked,
+}
+
+impl From<LinkHealth> for ArtifactLinkStatus {
+    fn from(value: LinkHealth) -> Self {
+        match value {
+            LinkHealth::Ok => Self::Ok,
+            LinkHealth::Broken => Self::Broken,
+            LinkHealth::Unreachable => Self::Unreachable,
+            LinkHealth::Timeout => Self::Timeout,
+            LinkHealth::Blocked => Self::Blocked,
+        }
+    }
+}
+
+#[derive(serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ArtifactLinkCheck {
+    artifact_id: Uuid,
+    status: ArtifactLinkStatus,
+    #[schema(required = true)]
+    http_code: Option<u16>,
+}
+
+/// Check whether version artifact links are reachable (on request). Owner/staff/delegate only, to
+/// limit the SSRF surface to trusted users. The result is not persisted (first iteration); it is
+/// returned to the caller.
 #[utoipa::path(
     post, path = "/api/v1/objects/{id}/versions/{version_id}/artifacts/check", tag = "artifacts",
     params(("id" = Uuid, Path,), ("version_id" = Uuid, Path,)),
-    responses((status = 200), (status = 401), (status = 403), (status = 404))
+    responses((status = 200, body = [ArtifactLinkCheck]), (status = 401), (status = 403), (status = 404))
 )]
 pub async fn check_links(
     State(cx): State<CatalogCtx>,
     CurrentUser(user): CurrentUser,
     Path((id, vid)): Path<(Uuid, Uuid)>,
-) -> ApiResult<Json<serde_json::Value>> {
+) -> ApiResult<Json<Vec<ArtifactLinkCheck>>> {
     if !svod_kernel::linkcheck::enabled(&cx.platform) {
-        return Err(AppError::Forbidden); // фича выключена (DISABLE_LINK_CHECK)
+        return Err(AppError::Forbidden); // feature disabled (`DISABLE_LINK_CHECK`)
     }
     let (obj, access) = load_visible_object(&cx, id, &user).await?;
     if !access.can_read_working() {
@@ -112,18 +143,18 @@ pub async fn check_links(
             return Err(AppError::NotFound);
         };
         let chk = checker.check_url(&a.url).await;
-        out.push(serde_json::json!({
-            "artifactId": a.id,
-            "status": chk.status,
-            "httpCode": chk.http_code,
-        }));
+        out.push(ArtifactLinkCheck {
+            artifact_id: a.id,
+            status: chk.status.into(),
+            http_code: chk.http_code,
+        });
     }
-    Ok(Json(serde_json::Value::Array(out)))
+    Ok(Json(out))
 }
 
 #[utoipa::path(
     delete, path = "/api/v1/objects/{id}/versions/{version_id}/artifacts/{artifact_id}", tag = "artifacts",
-    description = "Удалить артефакт версии.",
+    description = "Delete a version artifact.",
     params(("id" = Uuid, Path,), ("version_id" = Uuid, Path,), ("artifact_id" = Uuid, Path,)),
     responses((status = 204), (status = 401), (status = 403), (status = 404), (status = 409))
 )]
@@ -141,7 +172,7 @@ pub async fn delete_artifact(
             let v = obj.version_mut(vid).ok_or(AppError::NotFound)?;
             if !is_editable(v.status) {
                 return Err(AppError::Conflict(
-                    "Версия не редактируется в текущем статусе".into(),
+                    "Version cannot be edited in the current status".into(),
                 ));
             }
             let pos = v
@@ -155,7 +186,7 @@ pub async fn delete_artifact(
         }
         push_audit(
             obj,
-            format!("Удалён артефакт «{}» — версия {}", title, label),
+            format!("Artifact “{}” deleted — version {}", title, label),
             &user,
             None,
         );

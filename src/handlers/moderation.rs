@@ -1,4 +1,4 @@
-//! Очередь модерации и журнал аудита объекта.
+//! Moderation queue and object audit log.
 use crate::CatalogCtx;
 use axum::{
     Json,
@@ -14,14 +14,14 @@ use svod_kernel::session::CurrentUser;
 
 #[utoipa::path(
     get, path = "/api/v1/moderation", tag = "versions",
-    description = "Очередь модерации — версии на проверке (moderator/admin).",
+    description = "Moderation queue—versions pending review (moderator/admin).",
     responses((status = 200, body = [ModerationItem]), (status = 401))
 )]
 pub async fn moderation_queue(
     State(cx): State<CatalogCtx>,
     CurrentUser(user): CurrentUser,
 ) -> ApiResult<Json<Vec<ModerationItem>>> {
-    // Очередь — инструмент модератора/администратора.
+    // The queue is for moderators and administrators.
     if !user.can(crate::caps::MODERATE) {
         return Ok(Json(vec![]));
     }
@@ -45,7 +45,7 @@ pub async fn moderation_queue(
 
 #[utoipa::path(
     get, path = "/api/v1/objects/{id}/audit", tag = "audit",
-    description = "Журнал аудита объекта (хронология действий).",
+    description = "Object audit log (action history).",
     params(("id" = Uuid, Path,)),
     responses((status = 200, body = [AuditEvent]), (status = 401), (status = 403), (status = 404))
 )]
@@ -55,32 +55,28 @@ pub async fn get_audit(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Vec<AuditEvent>>> {
     let (mut obj, access) = load_visible_object(&cx, id, &user).await?;
-    // Событие правки версии несёт значения полей, а версии видны не всем:
-    // объект открыт читателю, черновик — нет. Факт правки остаётся, содержимое
-    // убирается.
     super::redact_audit(&mut obj, &user, access);
     Ok(Json(obj.audit))
 }
 
 #[utoipa::path(
     get, path = "/api/v1/attention", tag = "moderation",
-    description = "Карточки, где ссылочные поля заполнены не кодами реестра (модератор/администратор).",
+    description = "Object records whose reference fields contain values that are not registry codes (moderator/admin).",
     responses((status = 200, body = Vec<crate::dto::AttentionItem>), (status = 401))
 )]
 pub async fn attention(
     State(cx): State<CatalogCtx>,
     CurrentUser(user): CurrentUser,
 ) -> ApiResult<Json<Vec<crate::dto::AttentionItem>>> {
-    // Пустой список, а не отказ — как и очередь проверки.
+    // Return an empty list, not an access error—same as the review queue.
     if !user.can(crate::caps::MODERATE) {
         return Ok(Json(vec![]));
     }
     let all = cx.objects.list().await?;
-    // Коды существующих карточек: по ним отличаем ссылку от свободного текста.
+    // Codes of existing object records, used to distinguish references from free text.
     let codes: std::collections::HashSet<String> =
         all.iter().map(|o| o.code.trim().to_string()).collect();
-    // Поля, значения которых ДОЛЖНЫ быть кодами карточек. Список объявляет
-    // схема продукта, а не каталог: у другого продукта такие поля свои.
+    // The schema defines which fields must contain codes for linked objects.
     let ref_fields: Vec<&str> = cx
         .schema
         .fields
@@ -94,7 +90,8 @@ pub async fn attention(
         if o.archived_at.is_some() {
             continue;
         }
-        // Смотрим действующую версию: карточка показывает её, о ней и вопрос.
+        // Check the current version: the object record displays it, and that is the version in
+        // question.
         let Some(v) = o.published_version().or_else(|| o.versions.last()) else {
             continue;
         };

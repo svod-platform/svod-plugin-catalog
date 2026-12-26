@@ -1,18 +1,18 @@
-//! Описание поверхности плагина для OpenAPI (фаза 6, шаг 7).
+//! Catalog route and DTO descriptions for OpenAPI.
 //!
-//! Пути и схемы объявляет тот, кто их создаёт, а хост только склеивает: новый
-//! проект собирает спеку из своих плагинов, не правя общий код.
+//! Routes and schemas are declared by whoever creates them; the host only combines them. A new
+//! project builds the spec from its own plugins without changing shared code.
 use utoipa::OpenApi;
 
 #[derive(OpenApi)]
 #[openapi(
-    // Раздел спеки описывает тот, чьи это маршруты: хост не должен знать
-    // названия чужих разделов.
+    // A spec section describes whose routes they are; the host should not need to know the names of
+    // other sections.
     tags(
-        (name = "objects", description = "Карточки объектов учёта"),
-        (name = "versions", description = "Версии карточек и жизненный цикл"),
-        (name = "audit", description = "Журнал событий"),
-        (name = "access", description = "Персональный доступ к объекту (делегирование)"),
+        (name = "objects", description = "Catalog object cards"),
+        (name = "versions", description = "Card versions and lifecycle"),
+        (name = "audit", description = "Event log"),
+        (name = "access", description = "Personal access to an object (delegation)"),
     ),
     paths(
         crate::handlers::objects::list_objects,
@@ -37,8 +37,8 @@ use utoipa::OpenApi;
         crate::handlers::identity::reassign_identity,
     ),
     components(schemas(
-        // Роль — тип ядра, но в спеку её приносит тот, чья схема на неё
-        // ссылается (`AuditEvent`), а не оболочка продукта.
+        // Role is a core type, but the spec gets it from whoever references it in their schema
+        // (`AuditEvent`), not from the product shell.
         svod_kernel::domain::access::Role,
         crate::store::RegistryObject,
         crate::dto::ObjectDetail,
@@ -88,7 +88,7 @@ pub(crate) struct ModerationApi;
 
 #[derive(OpenApi)]
 #[openapi(
-    tags((name = "requests", description = "Запросы на изменение карточки")),
+    tags((name = "requests", description = "Card change requests")),
     paths(
         crate::handlers::requests::create_request,
         crate::handlers::requests::list_requests,
@@ -107,7 +107,7 @@ pub(crate) struct RequestsApi;
 
 #[derive(OpenApi)]
 #[openapi(
-    tags((name = "notes", description = "Замечания и результаты проверки")),
+    tags((name = "notes", description = "Review comments and results")),
     paths(crate::handlers::notes::add_note, crate::handlers::notes::resolve_note),
     components(schemas(crate::dto::CreateNoteRequest))
 )]
@@ -115,13 +115,13 @@ pub(crate) struct NotesApi;
 
 #[derive(OpenApi)]
 #[openapi(
-    tags((name = "artifacts", description = "Связанные артефакты версии (ссылки)")),
+    tags((name = "artifacts", description = "Related version artifacts (links)")),
     paths(
         crate::handlers::artifacts::add_artifact,
         crate::handlers::artifacts::check_links,
         crate::handlers::artifacts::delete_artifact,
     ),
-    components(schemas(crate::dto::CreateArtifactRequest))
+    components(schemas(crate::dto::CreateArtifactRequest, crate::handlers::artifacts::ArtifactLinkCheck))
 )]
 pub(crate) struct ArtifactsApi;
 
@@ -129,7 +129,7 @@ pub(crate) struct ArtifactsApi;
 mod tests {
     use super::*;
     use jiff::civil::date;
-    use serde_json::{json, to_value};
+    use serde_json::to_value;
 
     #[test]
     fn catalog_lifecycle_dates_are_date_only_in_json() -> serde_json::Result<()> {
@@ -155,7 +155,7 @@ mod tests {
     }
 
     #[test]
-    fn catalog_lifecycle_dates_keep_required_and_nullable_openapi_types() -> anyhow::Result<()> {
+    fn catalog_lifecycle_dates_keep_required_and_optional_openapi_types() -> anyhow::Result<()> {
         let api = to_value(CoreApi::openapi())?;
         let schemas = &api["components"]["schemas"];
         for (dto, field, required) in [
@@ -169,12 +169,7 @@ mod tests {
             let schema = &schemas[dto];
             let property = &schema["properties"][field];
             assert_eq!(property["format"], "date", "{dto}.{field}");
-            let value_type = if required {
-                json!("string")
-            } else {
-                json!(["string", "null"])
-            };
-            assert_eq!(property["type"], value_type, "{dto}.{field}");
+            assert_eq!(property["type"], "string", "{dto}.{field}");
             assert_eq!(
                 schema["required"]
                     .as_array()

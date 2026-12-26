@@ -68,7 +68,7 @@ impl PgCatalog {
                     .await
             }
             Field::Version(key) => {
-                // `->` сохраняет тип JSON: числа и объекты не становятся подписями.
+                // `->` preserves JSON types: numbers and objects do not become strings.
                 let value = sql::<Nullable<Jsonb>>("card_versions.data -> ").bind::<Text, _>(key);
                 card_versions::table
                     .select(value)
@@ -99,7 +99,7 @@ impl Suggestions for PgCatalog {
         let mut values = match self.suggest(field).await {
             Ok(values) => values,
             Err(error) => {
-                tracing::warn!(kind, %error, "Не удалось получить подсказки каталога");
+                tracing::warn!(kind, %error, "Failed to retrieve catalog suggestions");
                 return Vec::new();
             }
         };
@@ -118,7 +118,7 @@ impl Suggestions for MemCatalog {
         let objects = match self.objects.read() {
             Ok(objects) => objects,
             Err(error) => {
-                tracing::warn!(kind, %error, "Не удалось получить подсказки каталога");
+                tracing::warn!(kind, %error, "Failed to retrieve catalog suggestions");
                 return Vec::new();
             }
         };

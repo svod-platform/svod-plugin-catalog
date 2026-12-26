@@ -29,21 +29,21 @@ fn role_model() -> Arc<RoleModel> {
         roles: vec![
             RoleDef {
                 id: "guest",
-                label_ru: "Гость",
+                label_ru: "Guest",
                 label_en: "Guest",
                 caps: &[],
                 clearance: 0,
             },
             RoleDef {
                 id: "author",
-                label_ru: "Автор",
+                label_ru: "Author",
                 label_en: "Author",
                 caps: &[caps::CREATE],
                 clearance: 2,
             },
             RoleDef {
                 id: "admin",
-                label_ru: "Администратор",
+                label_ru: "Administrator",
                 label_en: "Admin",
                 caps: &[
                     caps::CREATE,
@@ -65,7 +65,7 @@ fn platform() -> Platform {
         product: "test",
         object_types: vec![ObjectTypeDescriptor {
             id: "resource",
-            label_ru: "Ресурс",
+            label_ru: "Resource",
             label_en: "Resource",
             code_prefix: "RES",
         }],
@@ -120,7 +120,7 @@ async fn read_json(response: Response, status: StatusCode) -> anyhow::Result<Val
 async fn create(app: &axum::Router) -> anyhow::Result<(Uuid, Uuid)> {
     let object = read_json(
         request(app, Method::POST, "/objects", "author", json!({
-            "objectType": "resource", "name": "Ресурс", "department": "Отдел", "owner": "author",
+            "objectType": "resource", "name": "Resource", "department": "Department", "owner": "author",
         })).await?,
         StatusCode::CREATED,
     ).await?;
@@ -144,14 +144,14 @@ async fn lean_catalog_keeps_legacy_data_and_core_rules() -> anyhow::Result<()> {
     let mut stored = repo
         .get(id)
         .await?
-        .ok_or_else(|| anyhow::anyhow!("нет объекта"))?;
+        .ok_or_else(|| anyhow::anyhow!("no object"))?;
     let legacy = stored
         .version_mut(vid)
-        .ok_or_else(|| anyhow::anyhow!("нет версии"))?;
+        .ok_or_else(|| anyhow::anyhow!("no version"))?;
     legacy.artifacts.push(store::VersionArtifact {
         id: Uuid::new_v4(),
         artifact_type: store::ArtifactType::Documentation,
-        title: "Старый артефакт".into(),
+        title: "Old artifact".into(),
         url: "https://example.org/".into(),
         visibility: store::Visibility::Public,
         state: store::ArtifactState::Active,
@@ -160,7 +160,7 @@ async fn lean_catalog_keeps_legacy_data_and_core_rules() -> anyhow::Result<()> {
         id: Uuid::new_v4(),
         section: None,
         field: None,
-        body: "Старое замечание".into(),
+        body: "Old comment".into(),
         state: store::NoteState::Open,
         created_by: "admin".into(),
         created_at: "2026-01-01".into(),
@@ -236,12 +236,12 @@ async fn lean_catalog_keeps_legacy_data_and_core_rules() -> anyhow::Result<()> {
     let stored = repo
         .get(id)
         .await?
-        .ok_or_else(|| anyhow::anyhow!("нет объекта"))?;
+        .ok_or_else(|| anyhow::anyhow!("no object"))?;
     let legacy = stored
         .version(vid)
-        .ok_or_else(|| anyhow::anyhow!("нет версии"))?;
-    assert_eq!(legacy.artifacts[0].title, "Старый артефакт");
-    assert_eq!(legacy.notes[0].body, "Старое замечание");
+        .ok_or_else(|| anyhow::anyhow!("no version"))?;
+    assert_eq!(legacy.artifacts[0].title, "Old artifact");
+    assert_eq!(legacy.notes[0].body, "Old comment");
     assert!(stored.current_published_version_id.is_none());
     assert_eq!(stored.versions[1].status, store::VersionStatus::Draft);
     assert!(stored.versions[1].artifacts.is_empty());
@@ -261,7 +261,7 @@ async fn delegated_patch_hides_restricted_artifacts_and_history() -> anyhow::Res
             Method::POST,
             "/objects",
             "admin",
-            json!({"objectType": "resource", "name": "Ресурс", "department": "Отдел", "owner": "admin"}),
+            json!({"objectType": "resource", "name": "Resource", "department": "Department", "owner": "admin"}),
         )
         .await?,
         StatusCode::CREATED,
@@ -280,34 +280,64 @@ async fn delegated_patch_hides_restricted_artifacts_and_history() -> anyhow::Res
         draft.artifacts.push(store::VersionArtifact {
             id,
             artifact_type: store::ArtifactType::Documentation,
-            title: "Документация".into(),
+            title: "Documentation".into(),
             url: format!("https://example.org/{id}"),
             visibility,
             state: store::ArtifactState::Active,
         });
     }
+    let archived_id = Uuid::new_v4();
     obj.versions.push(store::CardVersion {
-        id: Uuid::new_v4(),
+        id: archived_id,
         version_label: "0.0".into(),
         status: store::VersionStatus::Archived,
         created_by: "admin".into(),
         ..Default::default()
     });
+    let event_id = Uuid::new_v4();
+    obj.audit.push(store::AuditEvent {
+        id: event_id,
+        action: "Edit archived version".into(),
+        actor_id: "admin".into(),
+        actor_name: None,
+        actor_role: "admin".into(),
+        occurred_at: svod_kernel::datetime::now_str(),
+        detail: Some("Restricted version data".into()),
+        version_id: Some(archived_id),
+    });
     repo.save(obj).await?;
-    state
-        .require::<dyn store::AccessRepo>()
-        .grant_object_access(id, "author", "admin")
-        .await?;
+
+    let delegate = AuthUser {
+        uid: "author".into(),
+        sub: "author".into(),
+        name: "author".into(),
+        role: Role::new("author"),
+        model: Some(role_model()),
+    };
+    let live = state.require::<dyn svod_kernel::events::LiveObjectAccess>();
+    assert!(!live.visible(&delegate, id, Some(vid)).await?);
+    let grants = state.require::<dyn store::AccessRepo>();
+    grants.grant_object_access(id, "author", "admin").await?;
+    assert!(live.visible(&delegate, id, None).await?);
+    assert!(live.visible(&delegate, id, Some(vid)).await?);
+    assert!(!live.visible(&delegate, id, Some(archived_id)).await?);
 
     let object = format!("/objects/{id}");
     let version = format!("{object}/versions/{vid}");
+    let detail = read_json(
+        request(&app, Method::GET, &object, "author", Value::Null).await?,
+        StatusCode::OK,
+    )
+    .await?;
+    assert_eq!(detail["id"], id.to_string());
+    assert_eq!(detail["delegatedAccess"], true);
     let patched_object = read_json(
         request(
             &app,
             Method::PATCH,
             &object,
             "author",
-            json!({"name": "Обновлённый ресурс"}),
+            json!({"name": "Updated resource"}),
         )
         .await?,
         StatusCode::OK,
@@ -331,6 +361,29 @@ async fn delegated_patch_hides_restricted_artifacts_and_history() -> anyhow::Res
         assert_eq!(artifacts.len(), 1);
         assert_eq!(artifacts[0]["id"], public_id.to_string());
     }
+    let audit = read_json(
+        request(
+            &app,
+            Method::GET,
+            &format!("{object}/audit"),
+            "author",
+            Value::Null,
+        )
+        .await?,
+        StatusCode::OK,
+    )
+    .await?;
+    for events in [&detail["audit"], &patched_object["audit"], &audit] {
+        let archived_edit = events
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|event| event["id"] == event_id.to_string())
+            .expect("audit keeps the event");
+        assert!(archived_edit.get("detail").is_none());
+    }
+    assert!(grants.revoke_object_access(id, "author").await?);
+    assert!(!live.visible(&delegate, id, Some(vid)).await?);
     Ok(())
 }
 
@@ -420,7 +473,7 @@ async fn extension_routes_docs_and_migrations_follow_registration() -> anyhow::R
             without_core
                 .check_manifests()
                 .iter()
-                .any(|e| e.contains(*id) && e.contains("«catalog»"))
+                .any(|e| e.contains(*id) && e.contains("“catalog”"))
         );
         let mut disabled = PluginRegistry::new([String::from("catalog")]);
         disabled
@@ -488,7 +541,7 @@ async fn moderation_preserves_validation_approval_and_return_with_or_without_not
             ),
             (
                 "admin",
-                json!({"action": "return", "note": {"body": "Уточните связь"}}),
+                json!({"action": "return", "note": {"body": "Clarify the relationship"}}),
                 StatusCode::OK,
             ),
         ] {
@@ -503,13 +556,13 @@ async fn moderation_preserves_validation_approval_and_return_with_or_without_not
             .require::<dyn ObjectRepo>()
             .get(id)
             .await?
-            .ok_or_else(|| anyhow::anyhow!("нет объекта"))?;
+            .ok_or_else(|| anyhow::anyhow!("no object"))?;
         let v = stored
             .version(vid)
-            .ok_or_else(|| anyhow::anyhow!("нет версии"))?;
+            .ok_or_else(|| anyhow::anyhow!("no version"))?;
         assert_eq!(v.status, store::VersionStatus::NeedsRework);
         if with_notes {
-            assert_eq!(v.notes[0].body, "Уточните связь");
+            assert_eq!(v.notes[0].body, "Clarify the relationship");
         } else {
             assert!(v.notes.is_empty());
             assert_eq!(stored.audit[0].version_id, Some(vid));
@@ -517,7 +570,7 @@ async fn moderation_preserves_validation_approval_and_return_with_or_without_not
                 stored.audit[0]
                     .detail
                     .as_deref()
-                    .is_some_and(|text| text.contains("Уточните связь"))
+                    .is_some_and(|text| text.contains("Clarify the relationship"))
             );
         }
         assert_eq!(

@@ -1,13 +1,12 @@
-//! Хранение каталога: объекты, версии карточек, артефакты, замечания
-//! модерации, журнал изменений и точечные доступы. Свои таблицы, свои запросы.
+//! Catalog storage: objects, card versions, artifacts, moderation comments, change log, and
+//! fine-grained access grants. Its own tables and queries.
 //!
-//! Каталог — общий блок платформы, но не обязательный: проект может не иметь
-//! карточек вовсе. Поэтому и порты, и обе реализации принадлежат ему, а не
-//! оболочке продукта, где они лежали вперемешку с учётками и очередью MDM.
+//! The catalog is a shared platform component, but it is optional: a project may have no cards at
+//! all. That is why both the ports and their implementations belong to it, not to the product
+//! shell, where they were mixed in with accounts and the MDM queue.
 //!
-//! Агрегат (объект + его версии + артефакты + замечания + аудит) пишется и
-//! перечитывается целиком — это одна область согласованности, и разносить её
-//! между плагинами нельзя.
+//! The aggregate (object + its versions + artifacts + comments + audit) is written and read back as
+//! a whole. It is one consistency boundary and cannot be split across plugins.
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 
@@ -143,9 +142,9 @@ change_requests (id) {
 }
 }
 
-// ── Строки таблиц ────────────────────────────────────────────────────────────
-// AsChangeset нужен для обновления по конфликту: карточка обновляется, а не
-// удаляется и вставляется заново (см. write_aggregate).
+// ── Table rows ──────────────────────────────────────────────────────────── `AsChangeset` is
+// needed for updates on conflict: the card is updated, not deleted and reinserted (see
+// `write_aggregate`).
 #[derive(Queryable, Selectable, Insertable, AsChangeset)]
 #[diesel(table_name = registry_objects, check_for_backend(diesel::pg::Pg))]
 struct ObjRow {
@@ -182,13 +181,12 @@ struct VerRow {
     published_at: Option<Date>,
     archived_at: Option<Date>,
     translations: serde_json::Value,
-    /// Обобщённое хранилище продуктовых полей версии (camelCase → значение), фаза 4
-    /// шаг 5. Единственный источник продуктовых полей: пишется [`version_data`] из
-    /// `CardVersion::get_field`, читается через `set_field` (см. `assemble`).
+    /// Version fields in JSONB. `version_data` writes values under schema-defined names, and
+    /// `assemble` restores them via `set_field`.
     data: serde_json::Value,
 }
 
-// Объект, версия, метка, статус, видимость, автор и значения владельческих полей.
+// Object ID, version ID, label, status, visibility, author, and ownership-field values.
 type SummaryVersionRow = (
     Uuid,
     Uuid,
@@ -240,7 +238,7 @@ struct AuditRow {
     version_id: Option<Uuid>,
 }
 
-/// Строка персонального доступа.
+/// Personal access row.
 #[derive(Queryable, Selectable, Insertable)]
 #[diesel(table_name = object_access, check_for_backend(diesel::pg::Pg))]
 struct AccessRow {
@@ -250,7 +248,7 @@ struct AccessRow {
     granted_at: Timestamp,
 }
 
-/// Строка запроса на изменение.
+/// Change request row.
 #[derive(Queryable, Selectable, Insertable)]
 #[diesel(table_name = change_requests, check_for_backend(diesel::pg::Pg))]
 struct ReqRow {
@@ -276,8 +274,8 @@ fn to_request(r: ReqRow) -> ApiResult<ChangeRequest> {
         kind: dec(&r.kind)?,
         payload: match r.payload {
             serde_json::Value::Object(m) => m,
-            // Не объект — считаем пустым: подробности просьбы не настолько
-            // важны, чтобы из-за них не показать сам запрос модератору.
+            // If it is not an object, treat it as empty: the request details are not important
+            // enough to hide the request itself from the moderator.
             _ => serde_json::Map::new(),
         },
         reason: r.reason,
@@ -312,17 +310,12 @@ fn obj_row(o: &RegistryObject) -> ApiResult<ObjRow> {
     })
 }
 
-/// Продуктовые поля версии как JSONB-карта camelCase → значение (для колонки `data`,
-/// фаза 4 шаг 5). Имена берём из продуктовой схемы, значения — из обобщённого
-/// `CardVersion::get_field`. Имена берём из ЗАРЕГИСТРИРОВАННОЙ схемы продукта —
-/// одинаково для реестра ИИ и публикаций.
-/// Продуктовые поля версии для колонки `data`.
+/// Version fields for the JSONB `data` column.
 ///
-/// Со схемой продукта — нормализуем: пишем ровно объявленный набор полей, чтобы
-/// мусор из запроса не оседал в базе. БЕЗ схемы пишем как есть: раньше здесь
-/// возвращался пустой объект, то есть запись карточки МОЛЧА теряла все
-/// продуктовые поля, если схема ещё не поднята (порядок инициализации — вопрос
-/// хоста, а хранилище не должно от него зависеть таким образом).
+/// With a product schema, normalize: write exactly the declared fields so request garbage does not
+/// end up in the database. WITHOUT a schema, write as is: previously this returned an empty object,
+/// so saving a card SILENTLY lost all product fields if the schema had not yet been loaded
+/// (initialization order is the host's concern; storage must not depend on it this way).
 fn version_data(v: &CardVersion, schema: Option<&ObjectSchema>) -> serde_json::Value {
     let Some(schema) = schema else {
         return serde_json::Value::Object(v.data.clone());
@@ -356,7 +349,7 @@ fn all_rows(
             published_at: v.published_at,
             archived_at: v.archived_at,
             translations: trans_to_json(&v.translations),
-            // Продуктовые поля — единым JSONB (типизированные колонки дропнуты, шаг 5c).
+            // Version fields are stored in a single JSONB column.
             data: version_data(v, schema),
         });
         for (ai, a) in v.artifacts.iter().enumerate() {
@@ -450,10 +443,7 @@ fn assemble(
 ) -> ApiResult<RegistryObject> {
     let mut versions = Vec::with_capacity(vers.len());
     for v in vers {
-        // Фаза 4, шаг 5b: продуктовые поля версии восстанавливаются из обобщённого JSONB
-        // `data` через `set_field`; из колонок берутся только генерик-поля (идентификатор/
-        // метка/статус/видимость/владельцы/зона/даты/переводы). Типизированные продуктовые
-        // колонки больше не читаются (дропаются на шаге 5c), но пишутся (dual-write в 5a).
+        // Read common fields from separate columns and restore the rest from `data`.
         let mut cv = CardVersion {
             id: v.id,
             version_label: v.version_label,
@@ -514,11 +504,11 @@ fn group<T, K: std::hash::Hash + Eq>(items: Vec<(K, T)>) -> HashMap<K, Vec<T>> {
     m
 }
 
-/// Каталог в Postgres.
+/// Postgres catalog.
 pub struct PgCatalog {
     pool: PgPool,
-    /// Схема продукта: по ней нормализуется набор продуктовых полей версии.
-    /// Опциональна — без неё поля пишутся как есть (терять их нельзя).
+    /// The product schema used to normalize a version’s product fields. Optional: without it,
+    /// fields are stored as-is and must not be lost.
     schema: Option<Arc<ObjectSchema>>,
 }
 
@@ -533,27 +523,26 @@ impl PgCatalog {
         Ok(count == 0)
     }
 
-    /// Записать агрегат целиком (при `replace` — с заменой прежних строк).
+    /// Write the entire aggregate (replacing existing rows when `replace` is set).
     async fn write_aggregate(&self, obj: RegistryObject, replace: bool) -> ApiResult<()> {
         let o = obj_row(&obj)?;
         let (vers, arts, notes, audit) = all_rows(&obj, self.schema.as_deref())?;
         let oid = obj.id;
         let mut conn = self.pool.get().await.map_err(internal)?;
-        // diesel-async 0.9: transaction принимает нативное async-замыкание (AsyncFnOnce).
+        // diesel-async 0.9: `transaction` accepts a native async closure (`AsyncFnOnce`).
         (*conn)
             .transaction::<(), diesel::result::Error, _>(async move |conn| {
-                // Карточка ОБНОВЛЯЕТСЯ, а не удаляется и создаётся заново.
+                // The card is UPDATED, not deleted and recreated.
                 //
-                // Раньше здесь стояло `delete` строки объекта — и всё, что
-                // ссылается на неё с `ON DELETE CASCADE`, сносилось при каждом
-                // сохранении. Запрос на изменение исчезал через миллисекунды
-                // после создания: обработчик пишет событие в историю, это
-                // сохранение карточки, каскад сносит запрос. Персональные
-                // доступы (`object_access`) теряли строки ровно так же — просто
-                // этого никто не связывал с правкой карточки.
+                // Previously, this deleted the object row, along with everything referencing it via
+                // `ON DELETE CASCADE`, on every save. The change request disappeared milliseconds
+                // after creation: the handler writes an event to the audit log, which saves the
+                // card, and the cascade deletes the request. Personal access grants
+                // (`object_access`) lost their rows the same way; no one had connected this to
+                // editing a card.
                 //
-                // Дочерние строки версий/артефактов/замечаний/истории по-прежнему
-                // переписываются целиком: они и есть содержимое агрегата.
+                // Child rows for versions/artifacts/remarks/audit are still rewritten in full: they
+                // are the aggregate’s contents.
                 if replace {
                     diesel::delete(audit_events::table.filter(audit_events::object_id.eq(oid)))
                         .execute(conn)
@@ -742,7 +731,7 @@ impl ObjectRepo for PgCatalog {
         };
         let (objs, vers) = {
             let mut conn = self.pool.get().await.map_err(internal)?;
-            // Объекты, версии и гранты читаются из одного снимка.
+            // Read objects, versions, and grants from one snapshot so visibility stays consistent.
             conn.build_transaction()
                 .repeatable_read()
                 .read_only()
@@ -751,8 +740,7 @@ impl ObjectRepo for PgCatalog {
                     if !show_archived {
                         query = query.filter(registry_objects::archived_at.is_null());
                     }
-                    // Отсекаем невидимые карточки сразу: поиск, сортировка, фасеты
-                    // и страницы ниже работают только с разрешённым набором.
+                    // Search, sorting, facets, and pagination use only visible objects.
                     if !staff {
                         let published = sql::<Bool>(
                             "EXISTS (SELECT 1 FROM card_versions AS published \
@@ -814,8 +802,8 @@ impl ObjectRepo for PgCatalog {
                 .map_err(internal)?
         };
 
-        // Неполные агрегаты остаются внутри этого метода. Они содержат только
-        // данные для проверки доступа и построения ObjectSummary.
+        // Incomplete aggregates stay inside this method. They contain only the data needed to check
+        // access and build `ObjectSummary`.
         let mut versions: HashMap<Uuid, Vec<CardVersion>> = HashMap::new();
         for (object_id, id, version_label, status, visibility, created_by, owners) in vers {
             let data = owner_fields
@@ -925,8 +913,7 @@ impl ObjectRepo for PgCatalog {
 
     async fn codes_with_prefix(&self, prefix: &str) -> ApiResult<Vec<String>> {
         let mut conn = self.pool.get().await.map_err(internal)?;
-        // Префиксы генерируются нами (`SVC-2026-`/`MDL-2026-`) и не содержат
-        // спецсимволов LIKE (%/_), поэтому шаблон безопасно склеивается напрямую.
+        // The schema prefix must not contain LIKE pattern characters (`%` and `_`).
         let pattern = format!("{prefix}%");
         let codes: Vec<String> = registry_objects::table
             .filter(registry_objects::code.like(pattern))
@@ -946,7 +933,7 @@ impl ObjectRepo for PgCatalog {
     }
 
     async fn delete_object(&self, id: Uuid) -> ApiResult<bool> {
-        // Дочерние таблицы (версии/артефакты/замечания/аудит/доступы) — ON DELETE CASCADE.
+        // Child tables (versions/artifacts/remarks/audit/access grants) use ON DELETE CASCADE.
         let mut conn = self.pool.get().await.map_err(internal)?;
         let n = diesel::delete(registry_objects::table.find(id))
             .execute(&mut *conn)
@@ -1149,7 +1136,7 @@ impl AccessRepo for PgCatalog {
                     .bind::<Text, _>(t.clone())
                     .execute(c)
                     .await?;
-                // dedup, чтобы UPDATE не упал на PK (object_id, username)
+                // Deduplicate so UPDATE does not violate the (object_id, username) PK.
                 diesel::sql_query(
                     "DELETE FROM object_access WHERE username = $1 \
                      AND object_id IN (SELECT object_id FROM object_access WHERE username = $2)",
@@ -1171,13 +1158,13 @@ impl AccessRepo for PgCatalog {
     }
 }
 
-/// Каталог в памяти.
+/// In-memory catalog.
 #[derive(Default)]
 pub struct MemCatalog {
     objects: RwLock<Vec<RegistryObject>>,
     access: RwLock<Vec<(Uuid, ObjectAccessGrant)>>,
-    /// Запросы на изменение. Порядок вставки — как в базе; выдача
-    /// переворачивается, чтобы «свежие сначала» совпадало с SQL.
+    /// Change requests. Insert order matches the database; results are reversed so “newest first”
+    /// matches SQL.
     requests: RwLock<Vec<ChangeRequest>>,
 }
 
@@ -1307,8 +1294,8 @@ impl ChangeRequestRepo for MemCatalog {
         };
         r.status = status;
         r.decided_by = Some(decided_by.to_string());
-        // Формат тот же, что у Postgres-реализации: иначе conformance-набор
-        // ловил бы расхождение там, где его нет по смыслу.
+        // The format matches the Postgres implementation; otherwise the conformance suite would
+        // flag a difference that has no semantic basis.
         r.decided_at = Some(utc_rfc3339(Timestamp::now()));
         r.decision_note = note.map(str::to_string);
         Ok(Some(r.clone()))
@@ -1350,7 +1337,7 @@ impl AccessRepo for MemCatalog {
         if g.iter()
             .any(|(oid, x)| *oid == object_id && x.username == username)
         {
-            return Ok(()); // идемпотентно
+            return Ok(()); // Idempotent.
         }
         g.push((
             object_id,
@@ -1391,7 +1378,7 @@ impl AccessRepo for MemCatalog {
         }
         {
             let mut acc = self.access.write().map_err(internal)?;
-            // dedup: если у `to` уже есть доступ к объекту — грант `from` отбрасываем.
+            // Deduplicate: if `to` already has access to the object, discard the grant from `from`.
             let to_objs: std::collections::HashSet<Uuid> = acc
                 .iter()
                 .filter(|(_, g)| g.username == to)
@@ -1415,7 +1402,7 @@ impl AccessRepo for MemCatalog {
     }
 }
 
-/// Зарегистрировать порты каталога под выбранное хранилище.
+/// Register catalog ports for the selected storage backend.
 pub async fn provide(
     storage: &Storage,
     platform: &mut svod_kernel::platform::Platform,
@@ -1427,7 +1414,7 @@ pub async fn provide(
                 schema: platform.get::<ObjectSchema>(),
             });
             if platform.demo_data() && s.is_empty().await? {
-                tracing::info!("каталог пуст и включены демо-данные — наполняем");
+                tracing::info!("catalog is empty and demo data is enabled — populating");
                 for o in crate::seed::seed() {
                     s.write_aggregate(o, false).await?;
                 }

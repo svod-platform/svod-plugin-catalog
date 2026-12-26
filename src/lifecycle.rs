@@ -1,5 +1,4 @@
-//! Автомат состояний версии карточки и серверная валидация (концепция §2.7, §9).
-//! Зеркалит airegistry-frontend/src/lifecycle.ts.
+//! Transitions between version states and server-side field validation.
 use crate::store::{CardVersion, ObjectType, VersionStatus};
 use serde::{Deserialize, Serialize};
 use svod_kernel::domain::access::AuthUser;
@@ -23,7 +22,7 @@ pub struct ActionSpec {
     pub label: &'static str,
     pub from: &'static [VersionStatus],
     pub to: VersionStatus,
-    /// Возможности, любая из которых даёт право на переход (роли объявляет проект).
+    /// Capabilities, any one of which grants permission to transition (the project declares roles).
     pub caps: &'static [&'static str],
     pub requires_note: bool,
     pub requires_validation: bool,
@@ -34,7 +33,7 @@ use VersionStatus::*;
 pub fn spec(action: VersionAction) -> ActionSpec {
     match action {
         VersionAction::Submit => ActionSpec {
-            label: "Передать на проверку",
+            label: "Submit for review",
             from: &[Draft, NeedsRework],
             to: Submitted,
             caps: &[crate::caps::CREATE],
@@ -42,7 +41,7 @@ pub fn spec(action: VersionAction) -> ActionSpec {
             requires_validation: true,
         },
         VersionAction::Withdraw => ActionSpec {
-            label: "Отозвать с проверки",
+            label: "Withdraw from review",
             from: &[Submitted],
             to: Draft,
             caps: &[crate::caps::CREATE],
@@ -50,7 +49,7 @@ pub fn spec(action: VersionAction) -> ActionSpec {
             requires_validation: false,
         },
         VersionAction::StartReview => ActionSpec {
-            label: "Начать проверку",
+            label: "Start review",
             from: &[Submitted],
             to: InReview,
             caps: &[crate::caps::MODERATE],
@@ -58,7 +57,7 @@ pub fn spec(action: VersionAction) -> ActionSpec {
             requires_validation: false,
         },
         VersionAction::Return => ActionSpec {
-            label: "Вернуть на доработку",
+            label: "Return for revision",
             from: &[InReview],
             to: NeedsRework,
             caps: &[crate::caps::MODERATE],
@@ -66,7 +65,7 @@ pub fn spec(action: VersionAction) -> ActionSpec {
             requires_validation: false,
         },
         VersionAction::Approve => ActionSpec {
-            label: "Согласовать",
+            label: "Approve",
             from: &[InReview],
             to: Approved,
             caps: &[crate::caps::MODERATE],
@@ -74,7 +73,7 @@ pub fn spec(action: VersionAction) -> ActionSpec {
             requires_validation: false,
         },
         VersionAction::Publish => ActionSpec {
-            label: "Опубликовать",
+            label: "Publish",
             from: &[Approved],
             to: Published,
             caps: &[crate::caps::MODERATE],
@@ -82,7 +81,7 @@ pub fn spec(action: VersionAction) -> ActionSpec {
             requires_validation: false,
         },
         VersionAction::Unpublish => ActionSpec {
-            label: "Снять с публикации",
+            label: "Unpublish",
             from: &[Published],
             to: Archived,
             caps: &[svod_kernel::authz::caps::ADMIN],
@@ -90,19 +89,18 @@ pub fn spec(action: VersionAction) -> ActionSpec {
             requires_validation: false,
         },
         VersionAction::Archive => ActionSpec {
-            label: "Архивировать версию",
+            label: "Archive version",
             from: &[Draft, NeedsRework, Approved],
             to: Archived,
             caps: &[svod_kernel::authz::caps::ADMIN],
             requires_note: false,
             requires_validation: false,
         },
-        // Обратный ход для «Снять с публикации». Без него архив был дверью без
-        // ручки с той стороны: снятая по ошибке версия возвращалась только
-        // правкой в базе — а «Снять с публикации» стоит рядом с обычными
-        // действиями и звучит обратимо.
+        // Reverse transition for “Unpublish.” Without it, the archive was a door with no handle on
+        // the other side: a version unpublished by mistake could only be restored by editing the
+        // database, even though “Unpublish” sits alongside ordinary actions and sounds reversible.
         VersionAction::Restore => ActionSpec {
-            label: "Вернуть из архива",
+            label: "Restore from archive",
             from: &[Archived],
             to: Published,
             caps: &[svod_kernel::authz::caps::ADMIN],
@@ -116,8 +114,7 @@ pub fn is_editable(status: VersionStatus) -> bool {
     matches!(status, VersionStatus::Draft | VersionStatus::NeedsRework)
 }
 
-/// Доступные действия для статуса и пользователя (используется фронтом/будущим
-/// эндпоинтом).
+/// Available actions for a status and user (used by the frontend/future endpoint).
 #[allow(dead_code)]
 pub fn available_actions(status: VersionStatus, user: &AuthUser) -> Vec<VersionAction> {
     use VersionAction::*;
@@ -140,13 +137,12 @@ pub fn available_actions(status: VersionStatus, user: &AuthUser) -> Vec<VersionA
     .collect()
 }
 
-/// Проверка обязательных полей перед передачей версии на проверку.
+/// Validate required fields before submitting a version for review.
 ///
-/// Набор обязательных полей и их метки берутся из СХЕМЫ продукта (`schema`):
-/// поле обязательно, если его `required_for` содержит тип объекта. При двуязычной
-/// карточке (`bilingual`) английские варианты заполненных переводимых полей версии
-/// также обязательны. Проверка «пусто» — через `CardVersion::is_field_blank` (шаг 3
-/// обобщит её на JSONB `data`).
+/// The required fields and their labels come from the product SCHEMA (`schema`): a field is
+/// required if its `required_for` contains the object type. For a bilingual card (`bilingual`),
+/// English variants are also required for translated version fields that have values.
+/// `CardVersion::is_field_blank` checks for empty values.
 pub fn missing_required_fields(
     schema: &svod_kernel::domain::schema::ObjectSchema,
     object_type: ObjectType,
@@ -159,15 +155,15 @@ pub fn missing_required_fields(
         .fields
         .iter()
         .filter(|f| f.required_for.contains(&type_id) && v.is_field_blank(f.name))
-        .map(|f| f.label_ru.to_string())
+        .map(|f| f.display_label().to_string())
         .collect();
-    // При двуязычной карточке английский вариант обязателен для каждого ЗАПОЛНЕННОГО
-    // переводимого поля версии.
+    // For a bilingual card, the English variant is required for every FILLED translated version
+    // field.
     if bilingual {
         let pairs = crate::store::version_translatable_pairs(schema, &object_type, v);
         for f in svod_kernel::domain::models::missing_en_translations(&pairs, &v.translations, "en")
         {
-            miss.push(format!("{} (англ.)", schema.label_of(f)));
+            miss.push(format!("{} (English)", schema.label_of(f)));
         }
     }
     miss
@@ -190,8 +186,8 @@ mod tests {
         let s = spec(VersionAction::Submit);
         assert_eq!(s.to, VersionStatus::Submitted);
         assert!(s.requires_validation);
-        // Переход требует ВОЗМОЖНОСТИ, а не конкретной роли: какие роли её получат,
-        // решает проект (модель ролей в реестре служб).
+        // A transition requires a CAPABILITY, not a specific role: the project decides which roles
+        // receive it (the role model is in the service registry).
         assert_eq!(s.caps, &[crate::caps::CREATE]);
     }
 
@@ -200,36 +196,36 @@ mod tests {
         assert!(spec(VersionAction::Return).requires_note);
     }
 
-    /// Роли объявляет проект, поэтому тест каталога заводит свою минимальную
-    /// модель: важно не «кто такой автор», а что переход требует возможности.
+    /// The project declares roles, so the catalog test defines its own minimal model: what matters
+    /// is not “who is the author,” but that the transition requires a capability.
     fn model() -> std::sync::Arc<svod_kernel::authz::RoleModel> {
         use svod_kernel::authz::{RoleDef, RoleModel};
         std::sync::Arc::new(RoleModel {
             roles: vec![
                 RoleDef {
                     id: "guest",
-                    label_ru: "Гость",
+                    label_ru: "Guest",
                     label_en: "Guest",
                     caps: &[],
                     clearance: 0,
                 },
                 RoleDef {
                     id: "reader",
-                    label_ru: "Читатель",
+                    label_ru: "Reader",
                     label_en: "Reader",
                     caps: &[],
                     clearance: 1,
                 },
                 RoleDef {
                     id: "author",
-                    label_ru: "Автор",
+                    label_ru: "Author",
                     label_en: "Author",
                     caps: &[crate::caps::CREATE],
                     clearance: 2,
                 },
                 RoleDef {
                     id: "moderator",
-                    label_ru: "Модератор",
+                    label_ru: "Moderator",
                     label_en: "Moderator",
                     caps: &[crate::caps::MODERATE],
                     clearance: 2,
@@ -240,14 +236,14 @@ mod tests {
         })
     }
 
-    /// Пользователь с ролью в этой модели.
+    /// A user with a role in this model.
     fn user(role: &str) -> AuthUser {
         AuthUser {
-            // Стабильный идентификатор личности (ядро 0.1.3). В проверке
-            // жизненного цикла важна роль, а не личность, поэтому тот же «u».
+            // Stable identity identifier (core 0.1.3). Lifecycle checks care about the role, not
+            // the identity, so use the same “u”.
             uid: "u".into(),
             sub: "u".into(),
-            name: "Пользователь".into(),
+            name: "User".into(),
             role: svod_kernel::domain::access::Role::new(role),
             model: Some(model()),
         }
@@ -255,19 +251,16 @@ mod tests {
 
     #[test]
     fn available_actions_by_status_and_role() {
-        // Автор в черновике может отправить на проверку, но не согласовать.
+        // An author can submit a draft for review, but cannot approve it.
         let a = available_actions(VersionStatus::Draft, &user("author"));
         assert!(a.contains(&VersionAction::Submit));
         assert!(!a.contains(&VersionAction::Approve));
-        // Модератор на проверке: согласовать и вернуть.
+        // A moderator can approve or return an item under review.
         let m = available_actions(VersionStatus::InReview, &user("moderator"));
         assert!(m.contains(&VersionAction::Approve));
         assert!(m.contains(&VersionAction::Return));
-        // Гость и читатель — никаких действий.
+        // Guests and readers have no actions.
         assert!(available_actions(VersionStatus::Draft, &user("guest")).is_empty());
         assert!(available_actions(VersionStatus::InReview, &user("reader")).is_empty());
     }
-
-    // Тесты `missing_required_fields` (зависят от схемы продукта) вынесены в
-    // `airegistry-api/tests/validation.rs`, где доступна `ai_schema`.
 }
