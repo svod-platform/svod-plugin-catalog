@@ -328,10 +328,9 @@ fn version_data(v: &CardVersion, schema: Option<&ObjectSchema>) -> serde_json::V
     serde_json::Value::Object(map)
 }
 
-fn all_rows(
-    o: &RegistryObject,
-    schema: Option<&ObjectSchema>,
-) -> ApiResult<(Vec<VerRow>, Vec<ArtRow>, Vec<NoteRow>, Vec<AuditRow>)> {
+type ObjectRows = (Vec<VerRow>, Vec<ArtRow>, Vec<NoteRow>, Vec<AuditRow>);
+
+fn all_rows(o: &RegistryObject, schema: Option<&ObjectSchema>) -> ApiResult<ObjectRows> {
     let mut vers = Vec::new();
     let mut arts = Vec::new();
     let mut notes = Vec::new();
