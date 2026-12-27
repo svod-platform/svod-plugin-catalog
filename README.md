@@ -30,3 +30,9 @@ OpenAPI specification. Shared `notes` and `artifacts` fields in responses remain
 are returned empty without the corresponding extension. Stored records
 are not changed. A new version inherits artifacts only if the artifacts extension
 is enabled. `catalog` remains the owner of all migrations.
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE) for attribution.
+
+Applications built on SVOD may optionally include the attribution **Powered by SVOD**.
