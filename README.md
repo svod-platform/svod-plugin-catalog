@@ -1,35 +1,56 @@
 # svod-plugin-catalog
 
-Implementation behind the platform port. Kernel compatibility is declared in the manifest
-(`PluginManifest`) and checked at startup, not in production.
+A schema-driven catalog of tracked objects, editable drafts, published versions, links, access grants and audit history. The product supplies its object types, field definitions and role model; the catalog owns storage, lifecycle and visibility rules.
 
-This crate uses the sibling `../svod-kernel` version `0.4`.
+## Integrate
 
-Register `CatalogPlugin::core()`, then the required extensions:
+Include the core in your product's `plugins()` list and choose any optional extensions:
 
-| Plugin | What it adds |
+```rust
+Box::new(svod_plugin_catalog::CatalogPlugin::core()),
+Box::new(svod_plugin_catalog::CatalogModerationPlugin),
+Box::new(svod_plugin_catalog::CatalogRequestsPlugin),
+Box::new(svod_plugin_catalog::CatalogNotesPlugin),
+Box::new(svod_plugin_catalog::CatalogArtifactsPlugin),
+```
+
+Only the core is required for catalog records and draft editing. Extensions are independent, but each depends on the core.
+
+| Manifest ID | Purpose |
 | --- | --- |
-| `CatalogModerationPlugin` | Review queue, approval, and version publishing |
-| `CatalogRequestsPlugin` | Change requests and decisions on them |
-| `CatalogNotesPlugin` | Adding and closing notes |
-| `CatalogArtifactsPlugin` | Adding, removing, and checking artifact links |
+| `catalog` | Object/version CRUD, personal access, audit and identity reassignment |
+| `catalog-moderation` | Review queue, approval, publication and lifecycle actions |
+| `catalog-requests` | Change requests and recorded decisions |
+| `catalog-notes` | Add and resolve version notes |
+| `catalog-artifacts` | Add, remove and check artifact links |
 
-Extensions are independent of one another. A change request records a decision,
-rather than changing the record on the user's behalf.
+Register a product schema and storage through [svod-host](https://github.com/svod-platform/svod-host). The core supports PostgreSQL persistence and an in-memory backend for tests or demos. The kernel compatibility requirement (0.4) is checked at startup.
 
-The core retains object and version creation and editing, relationships between objects,
-personal access, and auditing. A personal grant lets a user read and edit drafts
-and versions returned for changes, without transferring ownership or overriding
-artifact visibility. Without moderation, users can work with drafts and read
-previously published versions, but cannot publish new versions.
-If moderation is enabled without notes, a reason for returning an item for revision
-must still be provided: it will be saved in the version audit.
+## Documentation
 
-Disabling an extension removes its routes from the server and the working
-OpenAPI specification. Shared `notes` and `artifacts` fields in responses remain arrays, but
-are returned empty without the corresponding extension. Stored records
-are not changed. A new version inherits artifacts only if the artifacts extension
-is enabled. `catalog` remains the owner of all migrations.
+Read the [integration guide](docs/guide.md) for a sample object schema, HTTP API, access rules, moderation transitions, and storage responsibilities.
+
+## Build from source
+
+Use stable Rust (edition 2024). On Debian/Ubuntu install native prerequisites with `sudo apt-get install libpq-dev`. Cargo uses sibling path dependencies, including optional dependencies of transitive manifests. Check out a mutually compatible set of SVOD revisions in the same parent directory:
+
+```sh
+for repo in svod-kernel svod-tracing svod-plugin-catalog; do
+  git clone "https://github.com/svod-platform/$repo.git"
+done
+cd svod-plugin-catalog
+cargo test
+```
+
+Add the crate to a sibling product checkout:
+
+```toml
+svod-plugin-catalog = { version = "0.5", path = "../svod-plugin-catalog" }
+```
+
+See the [SVOD platform overview](https://github.com/svod-platform) for the architecture and other modules.
+
+See the [SVOD workspace setup and dependency map](https://github.com/svod-platform/.github/blob/main/docs/workspace.md) for the full source checkout.
 
 ## License
 
