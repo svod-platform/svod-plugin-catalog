@@ -1,14 +1,13 @@
-//! Запросы на изменение карточки.
+//! Requests to change an object record.
 //!
-//! Опубликованная версия неизменна, артефакты и видимость правит не всякий, а
-//! из архива до недавнего не было выхода. На практике это означало: человек
-//! видит устаревшую карточку и идёт искать администратора в мессенджере. След
-//! такой просьбы не оставался нигде — ни у заявителя, ни в истории объекта.
+//! A published version is immutable, and not everyone can edit artifacts or visibility. Until
+//! recently, there was no way to restore an archived object. In practice, this meant people saw
+//! outdated records and had to find an administrator in a messaging app. No record of these
+//! requests was kept—not for the requester, nor in the object's history.
 //!
-//! Здесь просьба становится записью: кто, чего хочет, зачем, и что решил
-//! модератор. Применяет решение по-прежнему штатное действие (новая версия,
-//! смена видимости, возврат из архива) — запрос не подменяет собой редактор, а
-//! ведёт учёт.
+//! Here, a request becomes a record: who wants what, why, and what the moderator decided. The
+//! decision is still applied through the usual action (create a new version, change visibility,
+//! restore from the archive). A request does not replace the editor; it tracks the request.
 use crate::CatalogCtx;
 use axum::{
     Json,
@@ -28,10 +27,10 @@ use svod_kernel::session::CurrentUser;
 #[serde(rename_all = "camelCase")]
 pub struct CreateRequestBody {
     pub kind: ChangeRequestKind,
-    /// Версия, к которой относится просьба (у видимости объекта её нет).
+    /// The version the request concerns (object visibility has no version).
     #[serde(default)]
     pub version_id: Option<Uuid>,
-    /// Подробности: состав зависит от вида, модератор читает их глазами.
+    /// Details: their structure depends on the request type; the moderator reviews them manually.
     #[serde(default)]
     pub payload: serde_json::Map<String, serde_json::Value>,
     pub reason: String,
@@ -40,7 +39,7 @@ pub struct CreateRequestBody {
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DecisionBody {
-    /// Одобрить или отклонить. Применение — отдельное действие.
+    /// Approve or reject. Applying the decision is a separate action.
     pub approve: bool,
     #[serde(default)]
     pub note: Option<String>,
@@ -48,7 +47,7 @@ pub struct DecisionBody {
 
 #[utoipa::path(
     post, path = "/api/v1/objects/{id}/requests", tag = "requests",
-    description = "Запросить изменение карточки (доступно всем, кто видит объект).",
+    description = "Request a change to an object record (available to anyone who can see the object).",
     params(("id" = Uuid, Path,)),
     request_body = CreateRequestBody,
     responses((status = 201, body = ChangeRequest), (status = 400), (status = 401), (status = 403), (status = 404))
@@ -63,13 +62,14 @@ pub async fn create_request(
         return Err(AppError::Unauthorized);
     }
     let reason = req.reason.trim();
-    // Без обоснования модератор не может решить, а заявитель через месяц не
-    // вспомнит, чего хотел.
+    // Without a reason, the moderator cannot decide, and the requester will not remember a month
+    // later what they wanted.
     if reason.is_empty() {
         return Err(AppError::BadRequest(
-            "Укажите, что и зачем нужно изменить".into(),
+            "Specify what needs to change and why".into(),
         ));
     }
+    // Readers can report outdated information without permission to edit it.
     let (obj, access) = load_visible_object(&cx, id, &user).await?;
     if let Some(vid) = req.version_id
         && !obj
@@ -97,12 +97,12 @@ pub async fn create_request(
         })
         .await?;
 
-    // Запрос попадает в историю объекта: иначе «почему это поменяли» опять
-    // выяснялось бы по переписке.
+    // The request is added to the object's history; otherwise, people would again have to search
+    // through messages to find out “why was this changed?”
     super::mutate(&cx, id, |o| {
         push_version_audit(
             o,
-            format!("Запрос изменения — {}", created.kind.label()),
+            format!("Change request — {}", created.kind.label()),
             &user,
             Some(reason.to_string()),
             created.version_id,
@@ -112,12 +112,14 @@ pub async fn create_request(
     .await?;
 
     let ev = svod_kernel::events::Event {
+        event_id: uuid::Uuid::new_v4(),
+        origin: None,
         kind: "request.created".into(),
         object_id: id,
         version_id: created.version_id,
         code: obj.code.clone(),
         message: format!(
-            "Запрос изменения ({}): {}",
+            "Change request ({}): {}",
             created.kind.label(),
             title_of(&obj)
         ),
@@ -125,8 +127,8 @@ pub async fn create_request(
         occurred_at: super::now_str(),
         audience_roles: vec!["moderator".into(), "admin".into()],
         audience_users: vec![],
-        // Якорь ядра 0.1.3 («что именно произошло внутри объекта»): у каталога
-        // вложенных сущностей нет, событие и так адресует версию.
+        // Core anchor 0.1.3 (“what exactly happened inside the object”): the catalog has no nested
+        // entities, so the event already identifies the version.
         anchor: None,
     };
     svod_kernel::events::publish(&cx.platform, ev);
@@ -136,7 +138,7 @@ pub async fn create_request(
 
 #[utoipa::path(
     get, path = "/api/v1/objects/{id}/requests", tag = "requests",
-    description = "Запросы по объекту (свежие сначала).",
+    description = "Requests for an object (newest first).",
     params(("id" = Uuid, Path,)),
     responses((status = 200, body = Vec<ChangeRequest>), (status = 401), (status = 403), (status = 404))
 )]
@@ -147,8 +149,7 @@ pub async fn list_requests(
 ) -> ApiResult<Json<Vec<ChangeRequest>>> {
     let (obj, access) = load_visible_object(&cx, id, &user).await?;
     let all = cx.requests.list_requests(id).await?;
-    // Модератор и причастные видят все запросы; остальные — только свои. Чужая
-    // просьба может содержать сведения, которых человек знать не должен.
+    // Other readers can see only their own requests for versions they can still read.
     Ok(Json(if access == ObjectAccess::Full {
         all
     } else {
@@ -166,15 +167,15 @@ pub async fn list_requests(
 
 #[utoipa::path(
     get, path = "/api/v1/requests", tag = "requests",
-    description = "Очередь открытых запросов (модератор/администратор).",
+    description = "Queue of open requests (moderator/administrator).",
     responses((status = 200, body = Vec<ChangeRequest>), (status = 401))
 )]
 pub async fn queue(
     State(cx): State<CatalogCtx>,
     CurrentUser(user): CurrentUser,
 ) -> ApiResult<Json<Vec<ChangeRequest>>> {
-    // Пустая очередь, а не отказ: раздел просто нечего показывать тому, кто не
-    // модератор, — так же ведёт себя очередь проверки.
+    // An empty queue, not a denial: there is simply nothing to show here to someone who is not a
+    // moderator, just as with the review queue.
     if !user.can(crate::caps::MODERATE) {
         return Ok(Json(vec![]));
     }
@@ -183,7 +184,7 @@ pub async fn queue(
 
 #[utoipa::path(
     post, path = "/api/v1/requests/{request_id}/decision", tag = "requests",
-    description = "Решение по запросу: одобрить или отклонить (модератор/администратор).",
+    description = "Decide on a request: approve or reject (moderator/administrator).",
     params(("request_id" = Uuid, Path,)),
     request_body = DecisionBody,
     responses((status = 200, body = ChangeRequest), (status = 401), (status = 403), (status = 404), (status = 409))
@@ -202,11 +203,11 @@ pub async fn decide(
         .get_request(rid)
         .await?
         .ok_or(AppError::NotFound)?;
-    // Повторное решение по уже решённому — конфликт, а не тихая перезапись:
-    // иначе второй модератор молча отменял бы вывод первого.
+    // A second decision on an already resolved request is a conflict, not a silent overwrite.
+    // Otherwise, a second moderator could silently undo the first moderator's decision.
     if existing.status != ChangeRequestStatus::Open {
         return Err(AppError::Conflict(format!(
-            "Запрос уже обработан: {}",
+            "Request already processed: {}",
             existing.status.label()
         )));
     }
@@ -215,9 +216,11 @@ pub async fn decide(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    // Отказ без объяснения — худшее, что можно ответить на просьбу.
+    // Rejecting a request without explanation is the worst possible response.
     if !body.approve && note.is_none() {
-        return Err(AppError::BadRequest("При отказе укажите причину".into()));
+        return Err(AppError::BadRequest(
+            "Provide a reason for rejection".into(),
+        ));
     }
     let status = if body.approve {
         ChangeRequestStatus::Approved
@@ -236,7 +239,7 @@ pub async fn decide(
         super::mutate(&cx, decided.object_id, |x| {
             push_version_audit(
                 x,
-                format!("{} запрос — {}", status.label(), decided.kind.label()),
+                format!("{} request — {}", status.label(), decided.kind.label()),
                 &user,
                 note.map(str::to_string),
                 decided.version_id,
@@ -245,18 +248,20 @@ pub async fn decide(
         })
         .await?;
         let ev = svod_kernel::events::Event {
+            event_id: uuid::Uuid::new_v4(),
+            origin: None,
             kind: "request.decided".into(),
             object_id: decided.object_id,
             version_id: decided.version_id,
             code,
-            message: format!("{}: запрос {}", title_of(o), status.label().to_lowercase()),
+            message: format!("{}: request {}", title_of(o), status.label().to_lowercase()),
             actor: user.name.clone(),
             occurred_at: super::now_str(),
             audience_roles: vec![],
-            // Адресно заявителю: он единственный, кто ждёт этого ответа.
+            // Addressed to the requester: they are the only one waiting for this response.
             audience_users: vec![decided.requested_by.clone()],
-            // Якорь ядра 0.1.3 («что именно произошло внутри объекта»): у каталога
-            // вложенных сущностей нет, событие и так адресует версию.
+            // Core anchor 0.1.3 (“what exactly happened inside the object”): the catalog has no
+            // nested entities, so the event already identifies the version.
             anchor: None,
         };
         svod_kernel::events::publish(&cx.platform, ev);
@@ -264,7 +269,7 @@ pub async fn decide(
     Ok(Json(decided))
 }
 
-/// Название и код объекта для уведомления.
+/// Object name and code for the notification.
 fn title_of(o: &crate::store::RegistryObject) -> String {
     if o.name.trim().is_empty() {
         o.code.clone()

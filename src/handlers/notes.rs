@@ -1,4 +1,4 @@
-//! Обработчики замечаний по версии.
+//! Handlers for version comments.
 use crate::CatalogCtx;
 use axum::{
     Json,
@@ -15,7 +15,7 @@ use svod_kernel::session::CurrentUser;
 
 #[utoipa::path(
     post, path = "/api/v1/objects/{id}/versions/{version_id}/notes", tag = "notes",
-    description = "Добавить замечание к версии (moderator/admin).",
+    description = "Add a comment to a version (moderator/admin).",
     params(("id" = Uuid, Path,), ("version_id" = Uuid, Path,)),
     request_body = CreateNoteRequest,
     responses((status = 201, body = ReviewNote), (status = 401), (status = 403), (status = 404))
@@ -30,7 +30,7 @@ pub async fn add_note(
         return Err(AppError::Forbidden);
     }
     if req.body.trim().is_empty() {
-        return Err(AppError::BadRequest("Текст замечания обязателен".into()));
+        return Err(AppError::BadRequest("Comment text is required".into()));
     }
     mutate(&cx, id, |obj| {
         let (note, label);
@@ -51,7 +51,7 @@ pub async fn add_note(
         }
         push_audit(
             obj,
-            format!("Добавлено замечание — версия {}", label),
+            format!("Comment added — version {}", label),
             &user,
             None,
         );
@@ -62,7 +62,7 @@ pub async fn add_note(
 
 #[utoipa::path(
     post, path = "/api/v1/objects/{id}/versions/{version_id}/notes/{note_id}/resolve", tag = "notes",
-    description = "Отметить замечание устранённым.",
+    description = "Mark a comment as resolved.",
     params(("id" = Uuid, Path,), ("version_id" = Uuid, Path,), ("note_id" = Uuid, Path,)),
     responses((status = 200, body = ReviewNote), (status = 401), (status = 403), (status = 404))
 )]
@@ -92,7 +92,7 @@ pub async fn resolve_note(
         }
         push_audit(
             obj,
-            format!("Замечание устранено — версия {}", label),
+            format!("Comment resolved — version {}", label),
             &user,
             None,
         );

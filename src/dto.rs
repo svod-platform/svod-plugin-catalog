@@ -1,4 +1,4 @@
-//! Объекты запросов/ответов каталога (utoipa-схемы).
+//! Catalog request/response objects (utoipa schemas).
 use crate::lifecycle::VersionAction;
 use crate::store::{
     ArtifactType, CardVersion, ObjectType, OperationalStatus, RegistryObject, Visibility,
@@ -13,15 +13,15 @@ use uuid::Uuid;
 #[serde(rename_all = "camelCase")]
 #[into_params(parameter_in = Query)]
 pub struct ListQuery {
-    /// Фильтр по типу объекта
+    /// Filter by object type
     pub object_type: Option<ObjectType>,
-    /// Фильтр по эксплуатационному статусу
+    /// Filter by operational status
     pub status: Option<OperationalStatus>,
-    /// Только опубликованные (true) / неопубликованные (false)
+    /// Published only (`true`) / unpublished only (`false`)
     pub published: Option<bool>,
-    /// Полнотекстовый поиск по названию, коду, владельцу, подразделению
+    /// Full-text search by name, code, owner, or department
     pub q: Option<String>,
-    /// Показывать архивные объекты (только администратору; для админ-раздела «Объекты»)
+    /// Show archived objects (admins only; for the “Objects” admin section)
     pub include_archived: Option<bool>,
 }
 
@@ -29,24 +29,25 @@ pub struct ListQuery {
 #[serde(rename_all = "camelCase")]
 #[into_params(parameter_in = Query)]
 pub struct CatalogListQuery {
-    /// Поиск по названию и его переводу, коду, владельцу, подразделению и полю `campus`.
+    /// Search by name and its translation, code, owner, department, and the `campus` field.
     pub q: Option<String>,
     pub object_type: Option<ObjectType>,
     pub status: Option<OperationalStatus>,
     pub published: Option<bool>,
     pub campus: Option<String>,
     pub department: Option<String>,
-    /// Действующая видимость: опубликованной версии, иначе последней версии или объекта.
+    /// Effective visibility: from the published version, or otherwise from the latest version or
+    /// object.
     pub visibility: Option<Visibility>,
-    /// Язык выдачи и сортировки по названию. По умолчанию `ru`.
+    /// Language for results and name sorting. Defaults to `ru`.
     pub locale: Option<CatalogLocale>,
-    /// Порядок выдачи. По умолчанию по названию.
+    /// Result order. Defaults to name.
     pub sort: Option<CatalogSort>,
-    /// Сколько совпадений пропустить. По умолчанию 0.
+    /// Number of matches to skip. Defaults to 0.
     pub offset: Option<usize>,
-    /// Размер страницы. По умолчанию 24, ограничивается диапазоном от 1 до 100.
+    /// Page size. Defaults to 24 and is clamped to the range 1–100.
     pub limit: Option<i64>,
-    /// Вернуть все совпадения, не применяя `offset` и `limit`.
+    /// Return all matches without applying `offset` or `limit`.
     pub export: Option<bool>,
 }
 
@@ -69,9 +70,9 @@ pub enum CatalogSort {
 #[derive(Debug, Serialize, ToSchema)]
 pub struct CatalogPage {
     pub items: Vec<ObjectSummary>,
-    /// Количество совпадений до разбивки на страницы.
+    /// Total number of matches before pagination.
     pub total: usize,
-    /// Подразделения по всем доступным неархивным объектам, до фильтрации.
+    /// Departments across all available, non-archived objects, before filtering.
     pub departments: Vec<String>,
 }
 
@@ -80,12 +81,12 @@ pub struct CatalogPage {
 pub struct ObjectDetail {
     #[serde(flatten)]
     pub object: RegistryObject,
-    /// Текущий пользователь получил доступ по персональному гранту.
+    /// Whether the current user has access through a personal grant.
     #[serde(default)]
     pub delegated_access: bool,
 }
 
-/// Краткая карточка для списка каталога.
+/// Compact record for the catalog list.
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ObjectSummary {
@@ -95,26 +96,30 @@ pub struct ObjectSummary {
     pub name: String,
     pub bilingual: bool,
     #[serde(skip_serializing_if = "Translations::is_empty")]
-    #[schema(value_type = Object)]
+    #[schema(value_type = std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>, required = false)]
     pub translations: Translations,
     pub department: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub campus: Option<String>,
     pub owner: String,
     pub operational_status: OperationalStatus,
     pub visibility: Visibility,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub technical_owner: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
     pub published_version_label: Option<String>,
     pub version_count: usize,
-    /// Объект в архиве (скрыт из каталога; виден только в админ-разделе «Объекты»).
+    /// Archived object (hidden from the catalog; visible only in the “Objects” admin section).
     pub archived: bool,
 }
 
 impl ObjectSummary {
     pub fn of(o: &RegistryObject, schema: &ObjectSchema) -> Self {
-        // Поля версии берём из опубликованной версии, а при её отсутствии — из последней.
+        // Version fields come from the published version, or from the latest version if none is
+        // published.
         let published = o.published_version();
         let face = published.or_else(|| o.versions.last());
         Self::with_versions(o, schema, published, face, o.versions.len())
@@ -138,12 +143,9 @@ impl ObjectSummary {
             campus: o.campus.clone(),
             owner: o.owner.clone(),
             operational_status: o.operational_status,
-            // ДЕЙСТВУЮЩАЯ видимость, а не объявленная у объекта. Доступ считается
-            // по опубликованной версии (см. `access::ObjectAccess`), и
-            // список каталога показывал одно, а работало другое: администратор
-            // менял видимость объекта, у остальных не менялось ничего.
+            // A visible version's marking takes precedence over the object's default.
             visibility: o.visibility_with_version(face),
-            // В списке каталога показываем последнее поле владельца из схемы объекта.
+            // The catalog list shows the latest owner field from the object schema.
             technical_owner: face.and_then(|v| {
                 schema
                     .fields
@@ -161,7 +163,7 @@ impl ObjectSummary {
     }
 }
 
-/// Элемент очереди модерации: объект + версия на проверке.
+/// Moderation queue item: object plus version under review.
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ModerationItem {
@@ -169,13 +171,13 @@ pub struct ModerationItem {
     pub version: CardVersion,
 }
 
-/// Ссылка на объект, код которого не найден в каталоге. Внешнюю зависимость
-/// нельзя автоматически отличить от опечатки, поэтому значение проверяет пользователь.
+/// A link to an object whose code is not found in the catalog. An external dependency cannot be
+/// distinguished automatically from a typo, so the user must verify the value.
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AttentionItem {
     pub object: ObjectSummary,
-    /// Неразрешённые ссылки в формате «поле: значение».
+    /// Unresolved links in the format “field: value”.
     pub values: Vec<String>,
 }
 
@@ -183,7 +185,7 @@ pub struct AttentionItem {
 #[serde(rename_all = "camelCase")]
 pub struct CreateObjectRequest {
     pub object_type: ObjectType,
-    // Код назначает сервер при создании объекта. Клиент не может его изменить.
+    // The server assigns the code when creating an object. The client cannot change it.
     pub name: String,
     pub department: String,
     #[serde(default)]
@@ -203,28 +205,27 @@ pub struct UpdateObjectRequest {
     pub short_description: Option<String>,
     pub operational_status: Option<OperationalStatus>,
     pub visibility: Option<Visibility>,
-    // Двуязычность: флаг и переводы полей объекта (локаль → поле → значение).
+    // Bilingual support: flag and translations of object fields (locale → field → value).
     pub bilingual: Option<bool>,
-    #[schema(value_type = Option<std::collections::HashMap<String, std::collections::HashMap<String, String>>>)]
+    #[schema(value_type = Option<std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>>)]
     pub translations: Option<Translations>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
-/// Патч версии: видимость/переводы + продуктовые поля на верхнем уровне
-/// (их состав описан `GET /api/v1/schema`; неизвестные схеме ключи → 400).
+/// Version patch: visibility/translations plus product fields at the top level (their set is
+/// described by `GET /api/v1/schema`; keys not in the schema → 400).
 #[serde(rename_all = "camelCase")]
 pub struct UpdateVersionRequest {
-    /// Видимость версии (генерик — часть ACL, не продуктовое поле).
+    /// Version visibility (generic—it is part of ACL, not a product field).
     pub visibility: Option<Visibility>,
-    /// Переводы свободнотекстовых полей (локаль → поле → значение).
-    #[schema(value_type = Object)]
+    /// Translations of free-text fields (locale → field → value).
+    #[schema(value_type = Option<std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>>)]
     pub translations: Option<Translations>,
-    /// Поля версии по схеме приложения: имя в camelCase и значение.
-    /// Набор задаёт схема продукта, поэтому DTO их не перечисляет; неизвестные
-    /// схеме ключи отвергаются. `serde(flatten)` сохраняет прежнюю форму запроса
-    /// (поля на верхнем уровне) — фронт не меняется.
+    /// Version fields defined by the application schema: camelCase name and value. The product
+    /// schema defines the set, so the DTO does not enumerate them; keys not in the schema are
+    /// rejected. `serde(flatten)` preserves the existing request shape (fields at the top level),
+    /// so the frontend does not change.
     #[serde(flatten)]
-    #[schema(ignore)]
     pub data: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -235,12 +236,12 @@ pub struct NoteInput {
     pub body: String,
 }
 
-/// Запрос на выполнение действия жизненного цикла версии.
+/// Request to perform a version lifecycle action.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ActionRequest {
     pub action: VersionAction,
-    /// Замечание (обязательно для действия `return`).
+    /// Note (required for the `return` action).
     pub note: Option<NoteInput>,
 }
 
@@ -260,7 +261,7 @@ pub struct CreateNoteRequest {
     pub body: String,
 }
 
-/// Запись персонального доступа для UI (логин + отображаемое имя + кто/когда выдал).
+/// Personal access entry for the UI (login, display name, and who granted it and when).
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct AccessEntry {
@@ -270,11 +271,11 @@ pub struct AccessEntry {
     pub granted_at: String,
 }
 
-/// Персональный доступ вместе с объектом, на который он выдан.
+/// Personal access entry together with the object it applies to.
 ///
-/// Отдельный вид, а не `AccessEntry` с припиской: администратору нужна СВОДКА —
-/// кому что выдано по всему реестру. На карточке объект известен из адреса, а в
-/// сводке его надо назвать.
+/// A separate view, not an `AccessEntry` with an extra field: administrators need a SUMMARY of who
+/// has access to what across the registry. On an object page, the object is known from the URL; in
+/// the summary, it must be named.
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ObjectAccessEntry {
@@ -285,7 +286,7 @@ pub struct ObjectAccessEntry {
     pub granted_at: String,
 }
 
-/// Выдача персонального доступа.
+/// Grant personal access.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct GrantAccessRequest {

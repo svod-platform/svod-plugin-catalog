@@ -1,5 +1,5 @@
-//! HTTP-обработчики каталога (тонкие контроллеры), сгруппированы по ресурсам.
-//! Общие помощники жизненного цикла — здесь, используются подмодулями.
+//! HTTP catalog handlers (thin controllers), grouped by resource. Shared lifecycle helpers live
+//! here and are used by submodules.
 pub mod access;
 pub mod artifacts;
 pub mod identity;
@@ -13,7 +13,7 @@ use crate::CatalogCtx;
 use jiff::civil::Date;
 use uuid::Uuid;
 
-use crate::access::{self as acl, ObjectAccess};
+use crate::access::ObjectAccess;
 
 use crate::store::{AuditEvent, CardVersion, RegistryObject};
 use svod_kernel::datetime::{now_str, server_now};
@@ -30,20 +30,14 @@ pub(crate) async fn load_visible_object(
     user: &AuthUser,
 ) -> ApiResult<(RegistryObject, ObjectAccess)> {
     let obj = cx.objects.get(id).await?.ok_or(AppError::NotFound)?;
-    let access = match ObjectAccess::for_user(&obj, user, &cx.schema, || false) {
-        ObjectAccess::Full => ObjectAccess::Full,
-        base => match acl::delegation_login(user) {
-            Some(login) if cx.grants.has_object_access(id, login).await? => ObjectAccess::Delegated,
-            _ => base,
-        },
-    };
+    let access = ObjectAccess::with_grants(&obj, user, &cx.schema, cx.grants.as_ref()).await?;
     if !access.can_read() {
         return Err(AppError::Forbidden);
     }
     Ok((obj, access))
 }
 
-/// Проверка права на рабочую карточку не подменяет проверки роли в обработчиках.
+/// Check working access before saving. Handlers still enforce their own capability checks.
 pub(crate) async fn mutate_with_access<T>(
     cx: &CatalogCtx,
     id: Uuid,
@@ -68,11 +62,11 @@ pub(crate) fn push_audit(
     push_version_audit(obj, action, user, detail, None)
 }
 
-/// Событие аудита, привязанное к версии.
+/// Audit event associated with a version.
 ///
-/// Привязка обязательна, если `detail` содержит ЗНАЧЕНИЯ полей версии: журнал
-/// отдаётся всем, кому виден объект, а версии видны не всем, и без привязки
-/// отсечь такое событие не по чему (см. `redact_audit`).
+/// The association is required if `detail` contains VERSION field values: the log is returned to
+/// everyone who can see the object, but not everyone can see every version. Without the
+/// association, there is no way to filter such an event (see `redact_audit`).
 pub(crate) fn push_version_audit(
     obj: &mut RegistryObject,
     action: String,
@@ -96,11 +90,7 @@ pub(crate) fn push_version_audit(
     obj.updated_at = today();
 }
 
-/// Убрать подробности событий по версиям, которых читателю не видно.
-///
-/// Само событие остаётся: скрывать факт правки незачем, да и невозможно — он и
-/// так виден по соседним событиям. Скрывается только содержимое: «Назначение:
-/// было → стало» пересказывает поля версии, до которых читателя не допустили.
+/// Keep audit events, but hide details that would expose fields from inaccessible versions.
 pub(crate) fn redact_audit(obj: &mut RegistryObject, user: &AuthUser, access: ObjectAccess) {
     let visible: std::collections::HashSet<Uuid> = obj
         .versions
@@ -115,7 +105,7 @@ pub(crate) fn redact_audit(obj: &mut RegistryObject, user: &AuthUser, access: Ob
     }
 }
 
-/// Загрузить агрегат, выполнить мутацию, сохранить. На ошибке замыкания — без записи.
+/// Load the aggregate, apply the mutation, and save. If the closure fails, do not write.
 pub(crate) async fn mutate<T>(
     cx: &CatalogCtx,
     id: Uuid,
@@ -127,9 +117,8 @@ pub(crate) async fn mutate<T>(
     Ok(out)
 }
 
-/// Следующая метка версии. `major=false` — минорный инкремент от наибольшей
-/// версии (`X.Y → X.(Y+1)`); `major=true` — мажорный бамп (`→ (maxMajor+1).0`)
-/// для несовместимых изменений.
+/// Next version label. `major=false` increments the minor version from the highest version
+/// (`X.Y → X.(Y+1)`); `major=true` performs a major bump (`→ (maxMajor+1).0`) for breaking changes.
 pub(crate) fn next_label(versions: &[CardVersion], major: bool) -> String {
     let (mut top_major, mut top_minor, mut max_major) = (0u32, 0u32, 0u32);
     for v in versions {
@@ -151,13 +140,12 @@ pub(crate) fn next_label(versions: &[CardVersion], major: bool) -> String {
     }
 }
 
-/// Карточка с учётом видимости и владельца (фильтрация версий и артефактов).
-/// Подставить ФИО по логинам: автор версии и актор в истории.
+/// Resolve full names for version authors and audit actors.
 ///
-/// Хранится логин — он устойчив, а ФИО меняется (замужество, правка в MDM), и
-/// переписывать из-за этого историю нельзя. Поэтому имя РАЗРЕШАЕТСЯ при показе:
-/// один запрос к справочнику людей на объект, дальше сопоставление в памяти.
-/// Кого справочник не знает (уволился, чужая система) — остаётся логин.
+/// Store the login: it is stable, while a full name can change (marriage, MDM update), and history
+/// must not be rewritten for that reason. So resolve names when displaying: one people-directory
+/// request per object, then match in memory. If the directory has no record for someone (they left
+/// or belong to another system), keep the login.
 pub(crate) async fn resolve_names(obj: &mut RegistryObject, platform: &svod_kernel::AppState) {
     let Some(dir) = platform.get::<dyn svod_kernel::directory::Directory>() else {
         return;
@@ -231,6 +219,7 @@ pub(crate) fn view_for_user(
     access: ObjectAccess,
 ) -> RegistryObject {
     let output = VersionOutput::for_context(cx);
+    // The audit log is also part of the object response.
     redact_audit(&mut obj, user, access);
     if access != ObjectAccess::Full {
         let mut versions = std::mem::take(&mut obj.versions);

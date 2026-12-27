@@ -1,12 +1,13 @@
-//! Видимость объектов каталога и права доступа.
+//! Catalog object visibility and access rights.
 //!
-//! Логика завязана на типы каталога (`RegistryObject`/`CardVersion`/
-//! `VersionArtifact`), поэтому живёт здесь: ядро не должно знать доменную модель
-//! конкретного блока. В ядре остались только `AuthUser` и `Role` — общие
-//! примитивы личности (позже станут возможностями, объявляемыми проектом).
-use crate::store::{CardVersion, RegistryObject, VersionArtifact, Visibility};
+//! This logic depends on catalog types (`RegistryObject`/`CardVersion`/ `VersionArtifact`), so it
+//! belongs here: the kernel should not know a specific block's domain model. Only `AuthUser` and
+//! `Role` remain in the kernel as shared identity primitives; later, these will become capabilities
+//! declared by the project.
+use crate::store::{AccessRepo, CardVersion, RegistryObject, VersionArtifact, Visibility};
 use svod_kernel::domain::access::AuthUser;
 use svod_kernel::domain::schema::ObjectSchema;
+use svod_kernel::error::ApiResult;
 
 fn visibility_rank(v: Visibility) -> u8 {
     match v {
@@ -17,29 +18,29 @@ fn visibility_rank(v: Visibility) -> u8 {
     }
 }
 
-/// Достаточен ли уровень допуска пользователя для этого грифа.
+/// Is the user's clearance level sufficient for this marking?
 ///
-/// Берём допуск у ПОЛЬЗОВАТЕЛЯ, а не у роли: модель ролей теперь принадлежит
-/// приложению и приезжает вместе с личностью, а не спрашивается у процесса.
+/// Use the clearance from the USER, not the role: the role model now belongs to the application and
+/// comes with the identity, rather than being queried from the process.
 pub fn can_see(user: &AuthUser, v: Visibility) -> bool {
     user.clearance() >= visibility_rank(v)
 }
 
-/// Администратор/модератор видят рабочий контур целиком.
+/// Administrators and moderators can see the entire working area.
 pub(crate) fn is_staff(user: &AuthUser) -> bool {
     user.can(crate::caps::MODERATE)
 }
 
-/// Пользователь причастен к объекту как владелец: создатель любой версии,
-/// либо одна из организационных ролей (владелец объекта / бизнес- / технический
-/// владелец). Орг-роли пока хранятся отображаемым именем — матчим по `user.name`
-/// (промежуточно, до привязки орг-ролей к учётным записям).
+/// The user is associated with the object as an owner: they created any version, or hold one of the
+/// organizational roles (object owner, business owner, or technical owner). Organizational roles
+/// are currently stored as display names; match against `user.name` as an interim measure, until
+/// organizational roles are linked to user accounts.
 pub fn owns(obj: &RegistryObject, user: &AuthUser, schema: &ObjectSchema) -> bool {
     if user.is_guest() {
         return false;
     }
     let by_name = |s: &str| !s.trim().is_empty() && s == user.name;
-    // Поля владельцев определяет схема объекта через `.owner()`.
+    // Owner fields are defined by the object schema via `.owner()`.
     by_name(&obj.owner)
         || obj.versions.iter().any(|v| v.created_by == user.sub)
         || schema.fields.iter().filter(|f| f.owner).any(|f| {
@@ -52,7 +53,7 @@ pub fn owns(obj: &RegistryObject, user: &AuthUser, schema: &ObjectSchema) -> boo
         })
 }
 
-/// «Полный» доступ к содержимому объекта: модератор/админ или владелец.
+/// “Full” access to an object's contents: moderator/admin or owner.
 pub fn full_access(obj: &RegistryObject, user: &AuthUser, schema: &ObjectSchema) -> bool {
     is_staff(user) || owns(obj, user, schema)
 }
@@ -70,7 +71,7 @@ pub enum ObjectAccess {
 }
 
 impl ObjectAccess {
-    /// Соответствует SQL-предикату в `PgCatalog::list_summaries`.
+    /// Matches the SQL visibility predicate in `PgCatalog::list_summaries`.
     pub fn for_user(
         obj: &RegistryObject,
         user: &AuthUser,
@@ -89,6 +90,22 @@ impl ObjectAccess {
         } else {
             Self::None
         }
+    }
+
+    pub(crate) async fn with_grants(
+        obj: &RegistryObject,
+        user: &AuthUser,
+        schema: &ObjectSchema,
+        grants: &dyn AccessRepo,
+    ) -> ApiResult<Self> {
+        let base = Self::for_user(obj, user, schema, || false);
+        if base != Self::Full
+            && let Some(login) = delegation_login(user)
+            && grants.has_object_access(obj.id, login).await?
+        {
+            return Ok(Self::Delegated);
+        }
+        Ok(base)
     }
 
     pub fn can_read(self) -> bool {
@@ -117,7 +134,7 @@ impl ObjectAccess {
     }
 }
 
-/// Артефакты версии: при полном доступе — все; иначе — по уровню видимости.
+/// Version artifacts: all with full access; otherwise, filtered by visibility level.
 pub fn visible_artifacts(v: &CardVersion, user: &AuthUser, full: bool) -> Vec<VersionArtifact> {
     if full {
         return v.artifacts.clone();

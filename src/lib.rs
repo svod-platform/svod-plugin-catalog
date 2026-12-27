@@ -1,18 +1,18 @@
-//! Каталог: объекты, версии, модерация, артефакты, замечания, доступ и аудит.
-//! Схема приложения описывает поля версии, `CardVersion.data` хранит их значения.
+//! Catalog of objects, versions, moderation, artifacts, comments, access, and audit. The
+//! application schema describes version fields; `CardVersion.data` stores their values.
 //!
-//! Каталог использует порты ядра для доступа к справочнику пользователей,
-//! доставки уведомлений и проверки ссылок.
-/// Возможности, которые проверяет каталог. Проект решает, каким ролям их выдать.
+//! The catalog uses core ports to access the user directory, deliver notifications, and validate
+//! links.
+/// Capabilities checked by the catalog. The project decides which roles receive them.
 mod audit_diff;
 mod listing;
 pub mod pg;
 mod schema_sql;
 pub mod seed;
 pub mod caps {
-    /// Заводить объекты и версии.
+    /// Create objects and versions.
     pub const CREATE: &str = "object.create";
-    /// Модерировать: проверять, согласовывать, публиковать, возвращать.
+    /// Moderate: review, approve, publish, and return.
     pub const MODERATE: &str = "object.moderate";
 }
 
@@ -40,23 +40,22 @@ use axum::extract::FromRef;
 
 use crate::store::{AccessRepo, ObjectRepo};
 
-/// Контекст плагина: только СВОИ порты, а не «всё хранилище».
-/// Собирается из реестра служб один раз; хендлеры получают его через `FromRef`.
+/// Plugin context: only its OWN ports, not “the entire storage.” Built once from the service
+/// registry; handlers receive it through `FromRef`.
 #[derive(Clone)]
 pub struct CatalogCtx {
     pub objects: Arc<dyn ObjectRepo>,
     pub grants: Arc<dyn AccessRepo>,
-    /// Запросы на изменение — отдельный порт: очередь модератора читает их по
-    /// статусу через все объекты, и держать их в агрегате карточки означало бы
-    /// вычитывать реестр целиком на каждый показ очереди.
+    /// Change requests have a separate port: the moderator queue reads them by status across all
+    /// objects, and storing them in the card aggregate would mean reading the entire registry every
+    /// time the queue is displayed.
     pub requests: Arc<dyn crate::store::ChangeRequestRepo>,
-    /// Состояние приложения: каталог обращается к швам платформы (справочник
-    /// людей) — они службы реестра, а не глобальные провайдеры.
+    /// Application state: the catalog uses platform seams (the people directory); these are
+    /// registry services, not global providers.
     pub platform: AppState,
-    /// Схема полей продукта: состав полей карточки, владельческие поля,
-    /// переводимость. Берётся из реестра служб, а не из глобала — иначе два
-    /// продукта в одном процессе делят одну схему, а код до её установки молча
-    /// считает, что полей нет.
+    /// Product field schema: card fields, ownership fields, and translatability. It comes from the
+    /// service registry, not a global; otherwise, two products in one process share a schema, and
+    /// code silently assumes there are no fields before the schema is installed.
     pub schema: Arc<ObjectSchema>,
 }
 
@@ -72,7 +71,7 @@ impl FromRef<AppState> for CatalogCtx {
     }
 }
 
-/// Объекты, версии, связи, аудит и персональный доступ без расширений.
+/// Objects, versions, links, audit, and personal access without extensions.
 pub struct CatalogPlugin {
     _private: (),
 }
@@ -97,6 +96,35 @@ impl CatalogCtx {
     }
 }
 
+struct LiveObjects {
+    objects: Arc<dyn ObjectRepo>,
+    grants: Arc<dyn AccessRepo>,
+    schema: Arc<ObjectSchema>,
+}
+
+#[async_trait::async_trait]
+impl svod_kernel::events::LiveObjectAccess for LiveObjects {
+    async fn visible(
+        &self,
+        user: &svod_kernel::domain::access::AuthUser,
+        object: uuid::Uuid,
+        version: Option<uuid::Uuid>,
+    ) -> svod_kernel::error::ApiResult<bool> {
+        let Some(obj) = self.objects.get(object).await? else {
+            return Ok(false);
+        };
+        let access =
+            access::ObjectAccess::with_grants(&obj, user, &self.schema, self.grants.as_ref())
+                .await?;
+        Ok(access.can_read()
+            && (access == access::ObjectAccess::Full
+                || version.is_none_or(|id| {
+                    obj.version(id)
+                        .is_some_and(|v| access.can_read_version(&obj, user, v))
+                })))
+    }
+}
+
 #[async_trait::async_trait]
 impl Plugin for CatalogPlugin {
     fn wire(&self, state: &AppState) {
@@ -113,7 +141,7 @@ impl Plugin for CatalogPlugin {
             id: "catalog",
             version: env!("CARGO_PKG_VERSION"),
             kernel: "0.4",
-            name: "Каталог",
+            name: "Catalog",
             deps: &[],
             default_enabled: true,
             requires: &[
@@ -123,7 +151,10 @@ impl Plugin for CatalogPlugin {
                 <dyn store::ChangeRequestRepo as Port>::NAME,
                 ObjectSchema::NAME,
             ],
-            provides: &[Self::NAME],
+            provides: &[
+                Self::NAME,
+                <dyn svod_kernel::events::LiveObjectAccess>::NAME,
+            ],
             features: &["objects"],
         }
     }
@@ -138,6 +169,11 @@ impl Plugin for CatalogPlugin {
         platform.provide::<dyn svod_kernel::authorship::Authorship>(Arc::new(CatalogAuthorship {
             grants,
         }));
+        platform.provide::<dyn svod_kernel::events::LiveObjectAccess>(Arc::new(LiveObjects {
+            objects: platform.require::<dyn ObjectRepo>(),
+            grants: platform.require::<dyn AccessRepo>(),
+            schema: platform.require::<ObjectSchema>(),
+        }));
         platform.provide(Arc::new(Self::core()));
         Ok(())
     }
@@ -146,7 +182,7 @@ impl Plugin for CatalogPlugin {
         Some(<openapi::CoreApi as utoipa::OpenApi>::openapi())
     }
 
-    /// Свои таблицы плагин привозит с собой.
+    /// The plugin brings its own tables.
     fn migrations(&self) -> &'static [svod_kernel::migrations::Migration] {
         schema_sql::MIGRATIONS
     }
@@ -168,9 +204,8 @@ impl Plugin for CatalogPlugin {
             .route("/objects/{id}/archive", post(objects::archive_object))
             .route("/objects/{id}/unarchive", post(objects::unarchive_object))
             .route("/objects/{id}/audit", get(moderation::get_audit))
-            // Сводка доступов по всему реестру (администрирование). Отдельный
-            // путь, а не расширение объектного: там доступ владельца, здесь —
-            // администратора.
+            // Access summary across the entire registry (administration). A separate path, not an
+            // object-level extension: this is owner access, while that is administrator access.
             .route("/access", get(access::list_all_access))
             .route(
                 "/objects/{id}/access",
@@ -188,9 +223,8 @@ impl Plugin for CatalogPlugin {
                     .delete(versions::delete_version),
             )
             .route("/attention", get(moderation::attention))
-            // Переназначение авторства карточек: операция НАД ОБЪЕКТАМИ каталога,
-            // поэтому живёт здесь, а не в плагине аутентификации (сцепку прятал
-            // общий агрегат хранилища).
+            // Reassigning card ownership: an operation ON catalog OBJECTS, so it belongs here, not
+            // in the authentication plugin (the shared storage aggregate hid the coupling).
             .route("/admin/identities", get(identity::list_identities))
             .route(
                 "/admin/identity/reassign",
@@ -232,7 +266,7 @@ macro_rules! catalog_extension {
             ) -> anyhow::Result<()> {
                 anyhow::ensure!(
                     platform.get::<CatalogPlugin>().is_some(),
-                    "Подключите CatalogPlugin::core() перед расширением «{}»",
+                    "Connect CatalogPlugin::core() before extending “{}”",
                     $id,
                 );
                 platform.provide(Arc::new(Self));
@@ -253,7 +287,7 @@ macro_rules! catalog_extension {
 catalog_extension!(
     CatalogModerationPlugin,
     "catalog-moderation",
-    "Модерация версий",
+    "Version moderation",
     ModerationApi,
     axum::Router::new()
         .route("/moderation", get(handlers::moderation::moderation_queue))
@@ -266,7 +300,7 @@ catalog_extension!(
 catalog_extension!(
     CatalogRequestsPlugin,
     "catalog-requests",
-    "Согласование запросов на изменение",
+    "Change request approvals",
     RequestsApi,
     axum::Router::new()
         .route(
@@ -283,7 +317,7 @@ catalog_extension!(
 catalog_extension!(
     CatalogNotesPlugin,
     "catalog-notes",
-    "Замечания к версиям",
+    "Version comments",
     NotesApi,
     axum::Router::new()
         .route(
@@ -299,7 +333,7 @@ catalog_extension!(
 catalog_extension!(
     CatalogArtifactsPlugin,
     "catalog-artifacts",
-    "Артефакты версий",
+    "Version artifacts",
     ArtifactsApi,
     axum::Router::new()
         .route(
@@ -316,7 +350,7 @@ catalog_extension!(
         )
 );
 
-/// Перенос авторства: объекты переезжают за человеком при смене личности.
+/// Ownership transfer: objects move with a person when their identity changes.
 struct CatalogAuthorship {
     grants: Arc<dyn store::AccessRepo>,
 }

@@ -1,30 +1,32 @@
 # svod-plugin-catalog
 
-Реализация за портом платформы. Совместимость с ядром объявлена в паспорте
-(`PluginManifest`) и проверяется на старте, а не в проде.
+Implementation behind the platform port. Kernel compatibility is declared in the manifest
+(`PluginManifest`) and checked at startup, not in production.
 
-Крейт использует соседний `../svod-kernel` версии `0.4`.
+This crate uses the sibling `../svod-kernel` version `0.4`.
 
-Зарегистрируйте `CatalogPlugin::core()`, затем нужные расширения:
+Register `CatalogPlugin::core()`, then the required extensions:
 
-| Плагин | Что добавляет |
+| Plugin | What it adds |
 | --- | --- |
-| `CatalogModerationPlugin` | Очередь проверки, согласование и публикация версий |
-| `CatalogRequestsPlugin` | Запросы на изменение и решения по ним |
-| `CatalogNotesPlugin` | Добавление и закрытие замечаний |
-| `CatalogArtifactsPlugin` | Добавление, удаление и проверка ссылок на артефакты |
+| `CatalogModerationPlugin` | Review queue, approval, and version publishing |
+| `CatalogRequestsPlugin` | Change requests and decisions on them |
+| `CatalogNotesPlugin` | Adding and closing notes |
+| `CatalogArtifactsPlugin` | Adding, removing, and checking artifact links |
 
-Расширения не зависят друг от друга. Запрос на изменение фиксирует решение,
-а не изменяет карточку вместо пользователя.
+Extensions are independent of one another. A change request records a decision,
+rather than changing the record on the user's behalf.
 
-В ядре остаются создание и правка объектов и версий, связи между объектами,
-персональные доступы и аудит. Без модерации можно работать с черновиками
-и читать ранее опубликованные версии, но нельзя публиковать новые версии.
-Если подключена модерация без замечаний, причину возврата на доработку
-по-прежнему нужно указать: она сохранится в аудите версии.
+The core retains object and version creation and editing, relationships between objects,
+personal access, and auditing. A personal grant lets a user read and edit drafts
+and versions returned for changes, without transferring ownership or overriding
+artifact visibility. Without moderation, users can work with drafts and read
+previously published versions, but cannot publish new versions.
+If moderation is enabled without notes, a reason for returning an item for revision
+must still be provided: it will be saved in the version audit.
 
-Выключение расширения убирает его маршруты из сервера и рабочей спецификации
-OpenAPI. Общие поля `notes` и `artifacts` в ответах остаются массивами, но
-без соответствующего расширения возвращаются пустыми. Записи в хранилище
-при этом не меняются. Новая версия наследует артефакты только при подключённом
-расширении. Владельцем всех миграций остаётся `catalog`.
+Disabling an extension removes its routes from the server and the working
+OpenAPI specification. Shared `notes` and `artifacts` fields in responses remain arrays, but
+are returned empty without the corresponding extension. Stored records
+are not changed. A new version inherits artifacts only if the artifacts extension
+is enabled. `catalog` remains the owner of all migrations.

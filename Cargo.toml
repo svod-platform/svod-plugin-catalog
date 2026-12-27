@@ -1,15 +1,18 @@
 [package]
 name = "svod-plugin-catalog"
 version = "0.5.0"
-# Версионируется независимо от продукта: совместимость с ядром и другими
-# плагинами объявлена в паспорте (`PluginManifest`) и проверяется на старте.
+# Versioned independently of the product: compatibility with the core and other plugins is declared
+# in the manifest (`PluginManifest`) and checked at startup.
 edition = "2024"
+description = "Versioned object catalog, moderation and access controls."
+license = "Apache-2.0"
+repository = "https://github.com/svod-platform/svod-plugin-catalog"
 
-# Каталог: объекты, версии, модерация, артефакты, замечания, доступ и аудит.
-# Поля определяет схема приложения (`kernel::domain::schema`).
+# Catalog: objects, versions, moderation, artifacts, comments, access, and audit. Fields are defined
+# by the application schema (`kernel::domain::schema`).
 [dependencies]
 svod-kernel = { version = "0.4", path = "../svod-kernel" }
-axum = "0.8"
+axum = "0.8.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 utoipa = { version = "6", features = ["axum_extras", "uuid"] }
@@ -19,11 +22,11 @@ async-trait = "0.1"
 tracing = "0.1"
 icu_collator = "2.4"
 icu_locale_core = "2.4"
-# Свои таблицы каталога (объекты, версии, артефакты, замечания, аудит, доступы).
+# Catalog-specific tables (objects, versions, artifacts, comments, audit, access grants).
 anyhow = "1"
 diesel-async = { version = "0.10", features = ["postgres", "deadpool"] }
 diesel = { version = "2.4.1", default-features = false, features = ["postgres_backend", "uuid", "jiff", "serde_json", "64-column-tables"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt"] }
+tokio = { version = "1.55.0", features = ["macros", "rt"] }
 tower = { version = "0.5", features = ["util"] }

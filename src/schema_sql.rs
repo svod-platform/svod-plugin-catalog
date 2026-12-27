@@ -1,16 +1,15 @@
-//! Таблицы плагина: он привозит их с собой.
+//! Plugin tables: the plugin brings them along.
 //!
-//! Раньше DDL лежал в общем каталоге миграций продукта — плагин был
-//! несамодостаточен, и новый проект на платформе вынужден был копировать чужие
-//! миграции целиком, вместе с таблицами, которые ему не нужны.
+//! Previously, the DDL lived in the product's shared migrations directory, making the plugin
+//! non-self-contained. A new platform project had to copy all the unrelated migrations, including
+//! tables it did not need.
 //!
-//! **Существующие установки не трогаются.** Первая миграция помечена
-//! отметкой-признаком: если таблица уже есть (её создали общие миграции), она
-//! отмечается как применённая и НЕ выполняется. В новом проекте, где таблиц
-//! нет, плагин создаёт их сам — ради этого перенос и делается.
+//! **Existing installations are untouched.** The first migration uses a marker: if the table
+//! already exists (created by shared migrations), it is marked as applied and NOT run. In a new
+//! project with no tables, the plugin creates them itself—that is the reason for this move.
 use svod_kernel::migrations::Migration;
 
-/// Каталог объектов: карточки, версии, артефакты, замечания, аудит, доступы.
+/// Object catalog: cards, versions, artifacts, remarks, audit, access grants.
 pub const MIGRATIONS: &[Migration] = &[
     Migration::baseline(
     "2026-07-26-000000_catalog_tables",
@@ -117,11 +116,10 @@ ALTER TABLE ONLY object_access
 ALTER TABLE ONLY object_access
     ADD CONSTRAINT object_access_object_id_fkey FOREIGN KEY (object_id) REFERENCES registry_objects(id) ON DELETE CASCADE;",
 ),
-    // Запросы на изменение. Опубликованная версия неизменна, артефакты и
-    // видимость правит не всякий — до сих пор человеку оставалось написать
-    // администратору в мессенджер, и след этого нигде не оставался. Одна
-    // сущность на все случаи: что просят описывает `kind` + `payload`, решение
-    // принимает модератор, обе стороны видят состояние.
+    // Change requests. A published version is immutable, and not everyone can edit artifacts or
+    // visibility. Until now, the only option was to message an administrator, leaving no record.
+    // One entity covers all cases: `kind` + `payload` describe the request, a moderator makes the
+    // decision, and both parties can see its status.
     Migration::new(
         "2026-07-29-000000_change_requests",
         "CREATE TABLE change_requests (
@@ -141,18 +139,18 @@ ALTER TABLE ONLY object_access
 ALTER TABLE ONLY change_requests
     ADD CONSTRAINT change_requests_pkey PRIMARY KEY (id);
 CREATE INDEX idx_change_requests_object ON change_requests USING btree (object_id);
--- Очередь модератора: выборка по статусу, свежие сверху.
+-- Moderator queue: filter by status, newest first.
 CREATE INDEX idx_change_requests_open ON change_requests USING btree (status, requested_at DESC);
 ALTER TABLE ONLY change_requests
     ADD CONSTRAINT change_requests_object_id_fkey FOREIGN KEY (object_id) REFERENCES registry_objects(id) ON DELETE CASCADE;",
     ),
-    // Событие аудита теперь может содержать значения полей версии («было →
-    // стало»), а версии видны не всем: у черновика и у версии с ограниченной
-    // видимостью свой круг читателей, журнал же отдаётся всем, кому виден
-    // объект. Привязка к версии нужна, чтобы отсечь значения при чтении.
+    // An audit event can now include version field values (“before → after”), and versions are not
+    // visible to everyone: drafts and versions with restricted visibility have their own audiences,
+    // while the audit log is available to everyone who can see the object. The version reference is
+    // needed to filter values when reading.
     //
-    // Колонка необязательная: у прежних событий её нет и не будет, и это
-    // правильное значение — «событие не про конкретную версию».
+    // The column is optional: older events do not have it and never will; that is correct, meaning
+    // “event does not concern a specific version.”
     Migration::new(
         "2026-08-31-000000_audit_version_link",
         "ALTER TABLE audit_events ADD COLUMN IF NOT EXISTS version_id uuid;",

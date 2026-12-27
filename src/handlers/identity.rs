@@ -1,8 +1,8 @@
-//! Идентичности владельцев и их миграция (локальный логин → логин OIDC). Только admin.
+//! Owner identities and their migration (local login → OIDC login). Admin only.
 //!
-//! Идентичность = логин в `created_by` версий (он же `preferred_username` после
-//! перехода на OIDC). Если локальный логин совпал с корпоративным — миграция не
-//! нужна. Иначе админ переносит идентичность на новый логин.
+//! An identity is the login in `created_by` on versions (also `preferred_username` after the switch
+//! to OIDC). If the local login matches the corporate login, no migration is needed. Otherwise, an
+//! admin transfers the identity to the new login.
 use crate::CatalogCtx;
 use std::collections::{BTreeMap, HashSet};
 
@@ -12,16 +12,16 @@ use serde::{Deserialize, Serialize};
 use svod_kernel::error::{ApiResult, AppError};
 use svod_kernel::session::CurrentUser;
 
-/// Идентичность (логин-автор) и число объектов, где он автор хотя бы одной версии.
+/// Identity (author login) and the number of objects where they authored at least one version.
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct IdentitySummary {
-    /// Логин автора версии (`created_by`, для OIDC — `preferred_username`).
+    /// Version author login (`created_by`; for OIDC, `preferred_username`).
     pub username: String,
-    /// Сколько объектов реестра содержат версии этого автора.
+    /// Number of registry objects that contain versions by this author.
     pub objects: usize,
 }
 
-/// Список идентичностей (логинов-авторов) с числом объектов.
+/// List identities (author logins) with the number of objects.
 #[utoipa::path(
     get, path = "/api/v1/admin/identities", tag = "setup",
     responses((status = 200, body = [IdentitySummary]), (status = 401), (status = 403))
@@ -47,26 +47,26 @@ pub async fn list_identities(
     Ok(Json(out))
 }
 
-/// Запрос переноса идентичности.
+/// Identity transfer request.
 #[derive(Deserialize, utoipa::ToSchema)]
 pub struct ReassignReq {
-    /// Старый логин (источник владения).
+    /// Old login (ownership source).
     pub from: String,
-    /// Логин, на который переносится авторство.
+    /// Login to transfer authorship to.
     pub to: String,
 }
 
-/// Результат переноса идентичности.
+/// Identity transfer result.
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct ReassignResult {
-    /// Сколько версий переназначено.
+    /// Number of versions reassigned.
     pub changed: u64,
     pub from: String,
     pub to: String,
 }
 
-/// Перенести идентичность `from` → `to` (created_by версий/замечаний, актор
-/// аудита, персональный доступ).
+/// Transfer identity `from` → `to` (`created_by` on versions/comments, audit actor, personal
+/// access).
 #[utoipa::path(
     post, path = "/api/v1/admin/identity/reassign", tag = "setup",
     request_body = ReassignReq,
@@ -84,7 +84,7 @@ pub async fn reassign_identity(
     let to = req.to.trim();
     if from.is_empty() || to.is_empty() || from == to {
         return Err(AppError::BadRequest(
-            "Укажите два разных непустых логина".into(),
+            "Enter two different, non-empty usernames".into(),
         ));
     }
     let changed = cx.grants.reassign_identity(from, to).await?;

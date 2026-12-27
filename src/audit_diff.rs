@@ -1,40 +1,39 @@
-//! Что на что изменилось — строкой для журнала аудита.
+//! What changed into what — a string for the audit log.
 //!
-//! Событие правки версии содержало только название действия: «Изменение версии
-//! 0.1». Кто и когда — есть, что именно — нет, и восстановить ход правок можно
-//! было только по памяти автора.
+//! The version edit event contained only the action name: “Version change 0.1”. It showed who and
+//! when, but not what changed; reconstructing the edit history depended on the author's memory.
 //!
-//! Значения кладутся в уже существующее поле `detail`, поэтому модель хранения
-//! не меняется. Меняется другое: `detail` теперь может содержать содержимое
-//! версии, а версии видны не всем — см. отсечение при чтении журнала.
+//! Values go into the existing `detail` field, so the storage model does not change. What changes
+//! is that `detail` can now contain version contents, and versions are not visible to everyone—see
+//! the filtering when reading the audit log.
 //!
-//! Длина ограничена нарочно. У карточки полсотни полей, часть — длинные тексты;
-//! журнал, в котором одно событие занимает экран, читать невозможно, а хранить
-//! полную копию правки — это уже не история, а вторая база версий.
+//! The length is deliberately limited. A record has dozens of fields, some with long text; an event
+//! that takes up a whole screen makes the log impossible to read. Storing a full copy of every edit
+//! would be a second version database, not a history.
 
 use serde_json::Value;
 use svod_kernel::domain::models::Translations;
 
-/// Одно изменение: подпись поля и значения по краям правки.
+/// One change: the field label and the values before and after the edit.
 pub struct FieldChange {
     pub label: String,
     pub before: String,
     pub after: String,
 }
 
-/// Сколько полей перечисляем поимённо, прежде чем свернуть остаток в счётчик.
+/// How many fields to list by name before collapsing the rest into a count.
 const MAX_FIELDS: usize = 8;
-/// Предел на одно значение в символах (не в байтах — режем по границе символа).
+/// Maximum length per value, in characters (not bytes—we truncate at a character boundary).
 const MAX_VALUE: usize = 60;
 
-/// Значение поля строкой — в том виде, в каком его читают в журнале.
+/// The field value as a string, in the form shown in the audit log.
 ///
-/// Пусто показывается прочерком: «Назначение: → текст» читается как сбой
-/// отрисовки, «Назначение: — → текст» — как заполнение пустого поля.
+/// An empty value is shown as a dash: “Purpose: → text” looks like a rendering error, while
+/// “Purpose: — → text” clearly shows an empty field being filled.
 pub fn value_str(v: &Value) -> String {
     let s = match v {
         Value::Null => String::new(),
-        Value::Bool(b) => (if *b { "да" } else { "нет" }).to_string(),
+        Value::Bool(b) => (if *b { "yes" } else { "no" }).to_string(),
         Value::String(s) => s.trim().to_string(),
         Value::Array(a) => a
             .iter()
@@ -65,10 +64,10 @@ fn truncate(s: &str) -> String {
     out
 }
 
-/// Строка для `detail`: «Назначение: было → стало; Теги: а, б → а, в».
+/// String for `detail`: “Purpose: was → became; Tags: a, b → a, c”.
 ///
-/// Без изменений — `None`: событие остаётся с одним названием действия, как
-/// раньше, и пустая приписка не мозолит глаза.
+/// No changes means `None`: the event keeps just the action name, as before, and an empty note does
+/// not clutter the log.
 pub fn render(changes: &[FieldChange]) -> Option<String> {
     if changes.is_empty() {
         return None;
@@ -83,15 +82,15 @@ pub fn render(changes: &[FieldChange]) -> Option<String> {
     if rest == 0 {
         Some(shown)
     } else {
-        Some(format!("{shown}; и ещё полей: {rest}"))
+        Some(format!("{shown}; and {rest} more fields"))
     }
 }
 
-/// Что менялось в переводах: локаль, поле, было, стало.
+/// What changed in translations: locale, field, before, and after.
 ///
-/// Правила слияния повторяем ровно те же, что у `merge_translations`: пустое
-/// значение удаляет перевод, значения тримятся. Расхождение здесь означало бы,
-/// что журнал рассказывает не про то, что записано.
+/// We repeat exactly the same merge rules as `merge_translations`: an empty value removes the
+/// translation, and values are trimmed. Any difference here would mean the log describes something
+/// other than what was stored.
 pub fn translation_changes(
     current: &Translations,
     incoming: &Translations,
@@ -140,19 +139,20 @@ mod tests {
 
     #[test]
     fn list_joins_with_commas() {
-        assert_eq!(value_str(&json!(["СЭД", "ЕЛК"])), "СЭД, ЕЛК");
+        assert_eq!(value_str(&json!(["DMS", "SSO"])), "DMS, SSO");
     }
 
     #[test]
     fn bool_renders_as_word() {
-        assert_eq!(value_str(&json!(true)), "да");
-        assert_eq!(value_str(&json!(false)), "нет");
+        assert_eq!(value_str(&json!(true)), "yes");
+        assert_eq!(value_str(&json!(false)), "no");
     }
 
     #[test]
     fn long_value_truncates_on_char_boundary() {
-        // Кириллица занимает два байта: обрезка по байтам здесь бы запаниковала.
-        let long = "я".repeat(200);
+        // Each character uses two UTF-8 bytes. Truncating at an arbitrary byte offset can split a
+        // character.
+        let long = "é".repeat(200);
         let out = value_str(&json!(long));
         assert_eq!(out.chars().count(), MAX_VALUE + 1);
         assert!(out.ends_with('…'));
@@ -185,8 +185,8 @@ mod tests {
 
     #[test]
     fn same_translation_is_not_a_change() {
-        // Тримминг — как в merge_translations: иначе журнал рассказывал бы про
-        // правку, которой в хранилище не произошло.
+        // Trimming works as in merge_translations; otherwise, the log would describe an edit that
+        // never happened in storage.
         let cur = tr(&[("en", "purpose", "same")]);
         let inc = tr(&[("en", "purpose", "  same ")]);
         assert!(translation_changes(&cur, &inc).is_empty());
@@ -208,22 +208,18 @@ mod tests {
 
     #[test]
     fn lists_changes_separated_by_semicolon() {
-        let out = render(&[ch("Назначение", "было", "стало"), ch("Теги", "а", "б")]);
-        assert_eq!(
-            out.as_deref(),
-            Some("Назначение: было → стало; Теги: а → б")
-        );
+        let out = render(&[ch("Purpose", "was", "now"), ch("Tags", "a", "b")]);
+        assert_eq!(out.as_deref(), Some("Purpose: was → now; Tags: a → b"));
     }
-
     #[test]
     fn overflow_collapses_into_counter() -> anyhow::Result<()> {
         use anyhow::Context;
 
         let many: Vec<_> = (0..MAX_FIELDS + 3)
-            .map(|i| ch(&format!("Поле {i}"), "а", "б"))
+            .map(|i| ch(&format!("Field {i}"), "a", "b"))
             .collect();
         let out = render(&many).context("missing audit diff")?;
-        assert!(out.ends_with("и ещё полей: 3"), "{out}");
+        assert!(out.ends_with("and 3 more fields"), "{out}");
         assert_eq!(out.matches(" → ").count(), MAX_FIELDS);
         Ok(())
     }
